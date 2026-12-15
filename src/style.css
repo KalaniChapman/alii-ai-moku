@@ -251,3 +251,15 @@ select { display: block; width: 100%; margin-top: 3px; font: inherit; font-size:
 .notice p { margin: 0 0 4px; }
 .copyright { font-size: 11px; color: var(--muted); margin-top: 10px; }
 .dialog-buttons [data-act="load-file"] { margin-right: auto; }
+
+/* Signing in, privacy, usage */
+.signin input, .newgame input#ng-seed { width: 100%; box-sizing: border-box; padding: 8px 10px; font: inherit; font-size: 15px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(0, 0, 0, 0.25); color: inherit; margin: 6px 0; }
+.signin #si-code { letter-spacing: 0.3em; font-size: 18px; }
+.signin .privacy, .privacy-dialog { font-size: 13px; }
+.signin .privacy { border-top: 1px solid rgba(255, 255, 255, 0.15); margin-top: 8px; padding-top: 4px; }
+.privacy-dialog h3, .signin .privacy h3 { color: var(--muted); }
+button.danger { background: #b23b2e; border-color: #b23b2e; }
+.usage-dialog { width: min(900px, 96vw); }
+table.usage { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 8px; }
+table.usage th, table.usage td { text-align: left; padding: 3px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.1); vertical-align: top; }
+table.usage th { color: var(--muted); font-weight: 600; }

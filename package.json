@@ -18,5 +18,8 @@
 		"vitest": "^5.1.2"
 	},
 	"type": "module",
-	"private": true
+	"private": true,
+	"dependencies": {
+		"@supabase/supabase-js": "^2.120.1"
+	}
 }

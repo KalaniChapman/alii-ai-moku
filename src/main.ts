@@ -20,6 +20,7 @@ import {
 } from "./engine/setup";
 import { addUnit, addWaa, aliiOf, clone, mokuOwnedBy, upgradeState, unitsInMoku, unitsOnWaa } from "./engine/state";
 import type { BattleReport, DuelChallenge, GameOptions, GameState, HiringOrder, InvadedResponse, KauwelaOrders, LandMove, NavalStance, PlayerId, ReplayFrame, SetupOrder, StandingOrders, Unit, UnitId, WaaAction, WaaId } from "./engine/types";
+import { makeCloud, type GameProgress, type UsageReport } from "./cloud";
 import { BattleBox, regionBox } from "./ui/battleView";
 import { beachPoint, fullView, iconFor, labelPoint, renderBoard, startMovers, waaIcon, waaPoint, type Mover, type Route, type ViewBox } from "./ui/boardView";
 import "./style.css";
@@ -161,6 +162,7 @@ interface SaveFile {
 	savedAt: string; // ISO date and time
 	seed: number;
 	game: GameState;
+	recordId?: string; // this game's usage record, when it was started signed in
 	drafts?: {
 		kauwela?: Record<PlayerId, KauwelaOrders>;
 		consolidation?: Record<PlayerId, KauwelaOrders>;
@@ -182,6 +184,7 @@ function saveData(): SaveFile {
 		savedAt: new Date().toISOString(),
 		seed,
 		game,
+		recordId: recordId ?? undefined,
 		drafts: { kauwela: kDrafts, consolidation: cDrafts, hiring: hDrafts, ranking: dDrafts, setup: sDrafts },
 	};
 }
@@ -236,6 +239,8 @@ function applySave(save: SaveFile): void {
 	hDrafts = save.drafts?.hiring ?? {};
 	dDrafts = save.drafts?.ranking ?? {};
 	sDrafts = save.drafts?.setup ?? {};
+	recordId = typeof save.recordId === "string" ? save.recordId : null;
+	recordSynced = "";
 	realGame = true;
 	newGameOpen = false;
 	confirming = false;
@@ -283,6 +288,202 @@ function loadFromFile(): void {
 		draw();
 	});
 	input.click();
+}
+
+// ---------- accounts and usage records ----------
+// On the published site players sign in (an emailed link or 6-digit code) before playing.
+// Each game they start is recorded: setup choices, rounds reached, and whether it ended.
+// The copy opened from disk has no sign-in and keeps no records.
+
+const CONTACT_EMAIL = ""; // shown in the privacy note
+const cloud = makeCloud();
+// development copies skip sign-in for quick-start test links
+const signInRequired = () => cloud !== null && cloud.email() === null && !(import.meta.env.DEV && quickStart);
+let signIn = { step: "email" as "email" | "code", email: "", code: "", busy: false, error: "", info: "", showPrivacy: false };
+let infoDialog: null | "privacy" | "usage" = null;
+let usageData: UsageReport | string | null = null;
+let isAdminUser = false;
+let deleteConfirm = false;
+let recordId: string | null = null; // this game's usage record
+let recordSynced = ""; // the progress last sent
+
+function gameProgress(): GameProgress {
+	return {
+		rounds: inDraft() || inSetup() ? 0 : game.round,
+		ended: game.phase.name === "over",
+		outcome: game.phase.name === "over" ? (game.phase.winner !== null ? "won" : "no-winner") : null,
+	};
+}
+
+// Send the game's progress when it changes (a new round, the end)
+function syncRecord(): void {
+	if (!cloud || !recordId || !cloud.email()) return;
+	const p = gameProgress();
+	const key = JSON.stringify(p);
+	if (key === recordSynced) return;
+	recordSynced = key;
+	void cloud.updateGame(recordId, p);
+}
+
+function startRecord(): void {
+	recordId = null;
+	recordSynced = "";
+	if (!cloud || !cloud.email()) return;
+	recordId = crypto.randomUUID();
+	const progress = gameProgress();
+	recordSynced = JSON.stringify(progress);
+	const o = game.options!;
+	void cloud.startGame({ id: recordId, players: game.players.length, deal: o.deal, placement: o.placement, hotseat_privacy: o.hotseatPrivacy, rounds: progress.rounds });
+}
+
+async function refreshAdmin(): Promise<void> {
+	isAdminUser = cloud && cloud.email() ? await cloud.isAdmin() : false;
+	draw();
+}
+
+async function sendSignIn(): Promise<void> {
+	if (!cloud) return;
+	const email = signIn.email.trim();
+	if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+		signIn.error = "That doesn't look like an email address.";
+		return draw();
+	}
+	signIn = { ...signIn, email, busy: true, error: "", info: "" };
+	draw();
+	const error = await cloud.sendCode(email);
+	signIn.busy = false;
+	if (error) signIn.error = error;
+	else signIn = { ...signIn, step: "code", code: "", info: "" };
+	draw();
+}
+
+async function verifySignIn(): Promise<void> {
+	if (!cloud) return;
+	const code = signIn.code.replace(/\s/g, "");
+	if (!/^\d{6,10}$/.test(code)) {
+		signIn.error = "The code is the number in the email (6 digits).";
+		return draw();
+	}
+	signIn = { ...signIn, busy: true, error: "" };
+	draw();
+	const error = await cloud.verifyCode(signIn.email, code);
+	signIn.busy = false;
+	if (error) signIn.error = error;
+	else signIn = { step: "email", email: "", code: "", busy: false, error: "", info: "", showPrivacy: false };
+	draw();
+}
+
+async function openUsage(): Promise<void> {
+	if (!cloud) return;
+	infoDialog = "usage";
+	usageData = null;
+	draw();
+	usageData = await cloud.usage();
+	draw();
+}
+
+async function deleteAccount(): Promise<void> {
+	if (!cloud) return;
+	const error = await cloud.deleteAccount();
+	deleteConfirm = false;
+	if (error) notice = `Your account couldn't be deleted: ${error}`;
+	else {
+		infoDialog = null;
+		recordId = null;
+		notice = "Your account has been deleted. Games saved in this browser are still here.";
+	}
+	draw();
+}
+
+function privacyText(): string {
+	const contact = CONTACT_EMAIL ? `<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>` : "Kalani";
+	return `<p>Aliʻi Ai Moku is run by Kalani L. Chapman. To play here you sign in with your email address; there's no password.</p>
+		<h3>What is kept</h3>
+		<ul>
+			<li>Your email address, and when your account was made and last used.</li>
+			<li>For each game you start: when it started and last changed, the number of players, the setup choices, the rounds reached, and whether it finished. Not the players' names, and not the game itself, which stays in your browser.</li>
+			<li>A count of visits to the site: the time, and whether the visitor was signed in. Nothing that identifies anyone.</li>
+		</ul>
+		<h3>Why</h3>
+		<p>To sign you in, to send you sign-in emails (and later, if you play online, turn notifications), and so Kalani can see how many people play and how far games get.</p>
+		<h3>Where it's kept</h3>
+		<p>With Supabase, in Sydney, Australia. Emails are sent through Gmail (Google). Both hold it on Kalani's behalf. It isn't shared, sold, or used for anything else.</p>
+		<h3>Your choices</h3>
+		<p>You can ask to see or correct what's held about you by contacting ${contact}. You can delete your account here at any time: your email address is removed, and your game records are kept without it.</p>
+		<p class="hint">Your games are also saved in this browser, so a reload loses nothing. That copy never leaves your computer.</p>`;
+}
+
+function signInDialog(): string {
+	const s = signIn;
+	let body: string;
+	if (s.step === "email") {
+		body = `<p>Enter your email address and we'll send you a sign-in link and a 6-digit code. There's no password.</p>
+			<input id="si-email" type="email" autocomplete="email" value="${esc(s.email)}" placeholder="you@example.com" aria-label="Email address" ${s.busy ? "disabled" : ""} />
+			${s.error ? `<div class="errors"><p>${esc(s.error)}</p></div>` : ""}
+			<div class="dialog-buttons"><button class="primary" data-act="si-send" ${s.busy ? "disabled" : ""}>${s.busy ? "Sending…" : "Email me a sign-in link"}</button></div>`;
+	} else {
+		body = `<p>Check your email: we've sent a sign-in link and a 6-digit code to <b>${esc(s.email)}</b>. Click the link in the email, or type the code here.</p>
+			<input id="si-code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" value="${esc(s.code)}" placeholder="123456" aria-label="6-digit code" ${s.busy ? "disabled" : ""} />
+			${s.error ? `<div class="errors"><p>${esc(s.error)}</p></div>` : ""}
+			<p class="hint">Nothing after a few minutes? Check your spam or junk folder.</p>
+			<div class="dialog-buttons">
+				<button data-act="si-back" ${s.busy ? "disabled" : ""}>Use a different address</button>
+				<button data-act="si-send" ${s.busy ? "disabled" : ""}>Send another</button>
+				<button class="primary" data-act="si-verify" ${s.busy ? "disabled" : ""}>${s.busy ? "Signing in…" : "Sign in"}</button>
+			</div>`;
+	}
+	return `<div class="dialog signin" role="dialog" aria-modal="true">
+		<h2>Aliʻi Ai Moku</h2>
+		<h3>Sign in to play</h3>
+		${body}
+		<p class="hint">We keep your email address and a record of the games you start (setup and rounds played, not players' names). <button class="link" data-act="si-privacy">${s.showPrivacy ? "Hide the details" : "Privacy details"}</button></p>
+		${s.showPrivacy ? `<div class="privacy">${privacyText()}</div>` : ""}
+		<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>
+	</div>`;
+}
+
+function privacyDialog(): string {
+	const email = cloud?.email();
+	let account = "";
+	if (email) {
+		account = deleteConfirm
+			? `<div class="errors"><p>Delete your account (${esc(email)})? This can't be undone. Games saved in this browser stay here.</p></div>
+				<div class="dialog-buttons"><button data-act="delete-cancel">Cancel</button><button class="primary danger" data-act="delete-account">Yes, delete my account</button></div>`
+			: `<h3>Your account</h3><p>Signed in as <b>${esc(email)}</b>.</p><button data-act="delete-ask">Delete my account…</button>`;
+	}
+	return `<div class="dialog privacy-dialog" role="dialog" aria-modal="true">
+		<h2>Privacy</h2>
+		${privacyText()}
+		${account}
+		<div class="dialog-buttons"><button class="primary" data-act="info-close">Close</button></div>
+	</div>`;
+}
+
+function usageDialog(): string {
+	const when = (t: string | null) => (t ? new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "");
+	let body: string;
+	if (usageData === null) body = `<p class="hint">Loading…</p>`;
+	else if (typeof usageData === "string") body = `<div class="errors"><p>${esc(usageData)}</p></div>`;
+	else {
+		const u = usageData;
+		const finished = u.games.filter((g) => g.ended_at).length;
+		const recent = u.visits.filter((v) => Date.now() - new Date(v.day).getTime() < 30 * 86400_000).reduce((n, v) => n + v.visits, 0);
+		body = `<p><b>${u.users.length}</b> accounts · <b>${u.games.length}</b> games (${finished} finished) · <b>${recent}</b> visits in the last 30 days</p>
+			<h3>Accounts</h3>
+			<table class="usage"><tr><th>Email</th><th>Joined</th><th>Last signed in</th><th>Games</th></tr>
+			${u.users.map((x) => `<tr><td>${esc(x.email)}</td><td>${when(x.created)}</td><td>${when(x.last_sign_in)}</td><td>${x.games}</td></tr>`).join("")}</table>
+			<h3>Games</h3>
+			<table class="usage"><tr><th>Started</th><th>Host</th><th>Players</th><th>Setup</th><th>Round</th><th>Ended</th></tr>
+			${u.games.map((g) => `<tr><td>${when(g.started_at)}</td><td>${esc(g.host ?? "(deleted account)")}</td><td>${g.players}</td><td>${g.deal} deal, ${g.placement === "players" ? "placed by players" : "random placement"}${g.hotseat_privacy ? "" : ", no secrecy"}</td><td>${g.rounds || "setup"}</td><td>${g.ended_at ? `${when(g.ended_at)}${g.outcome === "won" ? " (won)" : ""}` : ""}</td></tr>`).join("")}</table>
+			<h3>Visits by day</h3>
+			<table class="usage"><tr><th>Day</th><th>Visits</th><th>Signed in</th></tr>
+			${u.visits.slice(0, 30).map((v) => `<tr><td>${v.day}</td><td>${v.visits}</td><td>${v.signed_in}</td></tr>`).join("")}</table>`;
+	}
+	return `<div class="dialog usage-dialog" role="dialog" aria-modal="true">
+		<h2>Usage</h2>
+		${body}
+		<div class="dialog-buttons"><button data-act="usage-refresh">Refresh</button><button class="primary" data-act="info-close">Close</button></div>
+	</div>`;
 }
 const inKauwela = () => game.phase.name === "kauwela";
 const inConsolidation = () => game.phase.name === "makahiki" && game.phase.step === "consolidation";
@@ -899,6 +1100,45 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "notice-ok":
 			notice = null;
 			break;
+		// signing in, privacy and usage
+		case "si-send":
+			void sendSignIn();
+			return;
+		case "si-verify":
+			void verifySignIn();
+			return;
+		case "si-back":
+			signIn = { ...signIn, step: "email", code: "", error: "" };
+			break;
+		case "si-privacy":
+			signIn.showPrivacy = !signIn.showPrivacy;
+			break;
+		case "sign-out":
+			if (cloud) void cloud.signOut().then(() => draw());
+			recordId = null;
+			isAdminUser = false;
+			break;
+		case "privacy":
+			infoDialog = "privacy";
+			deleteConfirm = false;
+			break;
+		case "usage":
+		case "usage-refresh":
+			void openUsage();
+			return;
+		case "info-close":
+			infoDialog = null;
+			deleteConfirm = false;
+			break;
+		case "delete-ask":
+			deleteConfirm = true;
+			break;
+		case "delete-cancel":
+			deleteConfirm = false;
+			break;
+		case "delete-account":
+			void deleteAccount();
+			return;
 		// ranking moku
 		case "rank-move": {
 			const list = dDraft();
@@ -967,6 +1207,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			newGameOpen = false;
 			realGame = true;
 			notice = null;
+			startRecord();
 			ngForm.error = "";
 			resetSelection();
 			nextPlanner();
@@ -1493,6 +1734,7 @@ function rankBadges(): Map<RegionId, string> | undefined {
 
 function draw(): void {
 	scheduleAutosave();
+	syncRecord();
 	if (playback) {
 		drawBoard(playback.during ?? frameState(playback.frames[playback.i]), { battles: playback.frames[playback.i].battles });
 	} else {
@@ -1502,8 +1744,10 @@ function draw(): void {
 	// A problem drawing the panel must never freeze the screen silently
 	try {
 		document.getElementById("side")!.innerHTML = sidebar();
-		document.getElementById("modal")!.innerHTML = confirming ? reviewDialog() : newGameOpen ? newGameDialog() : "";
-		document.getElementById("modal")!.classList.toggle("open", confirming || newGameOpen);
+		const modal = signInRequired() ? signInDialog() : confirming ? reviewDialog() : newGameOpen ? newGameDialog()
+			: infoDialog === "privacy" ? privacyDialog() : infoDialog === "usage" ? usageDialog() : "";
+		document.getElementById("modal")!.innerHTML = modal;
+		document.getElementById("modal")!.classList.toggle("open", modal !== "");
 	} catch (e) {
 		console.error(e);
 		resetSelection();
@@ -1559,6 +1803,8 @@ function sidebar(): string {
 	if (realGame) html += ` · <button class="link" data-act="save-file">save to file</button>`;
 	html += ` · <button class="link" data-act="load-file">load from file…</button></p>`;
 	if (realGame) html += `<p class="hint">Saved automatically in this browser after every change.</p>`;
+	const account = cloud?.email();
+	html += `<p class="seed">${account ? `Signed in as ${esc(account)} · <button class="link" data-act="sign-out">sign out</button> · ` : ""}<button class="link" data-act="privacy">privacy</button>${isAdminUser ? ` · <button class="link" data-act="usage">usage</button>` : ""}</p>`;
 	html += `<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>`;
 	return html;
 }
@@ -2263,6 +2509,17 @@ document.getElementById("side")!.addEventListener("change", (e) => {
 	handleAction(el.dataset.change, { ...el.dataset, value: el.value });
 });
 document.getElementById("modal")!.addEventListener("click", onClick);
+document.getElementById("modal")!.addEventListener("input", (e) => {
+	const el = e.target as HTMLInputElement;
+	if (el.id === "si-email") signIn.email = el.value;
+	if (el.id === "si-code") signIn.code = el.value;
+});
+document.getElementById("modal")!.addEventListener("keydown", (e) => {
+	const el = e.target as HTMLElement;
+	if (e.key !== "Enter") return;
+	if (el.id === "si-email") void sendSignIn();
+	if (el.id === "si-code") void verifySignIn();
+});
 document.getElementById("modal")!.addEventListener("change", (e) => {
 	const el = e.target as HTMLSelectElement;
 	if (!el.dataset.change) return; // names, seed and choices are read when the game starts
@@ -2272,6 +2529,7 @@ document.addEventListener("keydown", (e) => {
 	if (e.key === "Escape") {
 		if (confirming) confirming = false;
 		else if (newGameOpen && quickStartDone()) newGameOpen = false;
+		else if (infoDialog) infoDialog = null;
 		mode = { kind: "idle" };
 		picks = {};
 		draw();
@@ -2300,6 +2558,21 @@ if (!quickStart) {
 
 nextPlanner();
 draw();
+if (cloud) {
+	cloud.onChange(() => void refreshAdmin());
+	void cloud.ready().then(() => {
+		// one visit per browser session
+		let counted = false;
+		try {
+			counted = sessionStorage.getItem("alii-ai-moku:visit") !== null;
+			sessionStorage.setItem("alii-ai-moku:visit", "1");
+		} catch {
+			counted = false;
+		}
+		if (!counted) void cloud.recordVisit();
+		void refreshAdmin();
+	});
+}
 
 // For automated browser tests and debugging in the console
 (window as unknown as { aam: object }).aam = {
