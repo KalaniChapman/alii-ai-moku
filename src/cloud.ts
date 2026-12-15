@@ -42,9 +42,10 @@ export interface Cloud {
 	sendCode(email: string): Promise<string | null>; // an error message, or null when sent
 	verifyCode(email: string, code: string): Promise<string | null>;
 	signOut(): Promise<void>;
-	recordVisit(): Promise<void>;
-	startGame(record: GameRecord): Promise<void>;
-	updateGame(id: string, progress: GameProgress): Promise<void>;
+	// the records: an error message, or null when saved
+	recordVisit(): Promise<string | null>;
+	startGame(record: GameRecord): Promise<string | null>;
+	updateGame(id: string, progress: GameProgress): Promise<string | null>;
 	isAdmin(): Promise<boolean>;
 	usage(): Promise<UsageReport | string>; // the report, or an error message
 	deleteAccount(): Promise<string | null>;
@@ -90,11 +91,14 @@ export function realCloud(): Cloud {
 			await sb.auth.signOut();
 		},
 		async recordVisit() {
-			await sb.from("visits").insert({ signed_in: email !== null });
+			const { error } = await sb.from("visits").insert({ signed_in: email !== null });
+			if (error) console.warn("Couldn't record the visit:", error.message);
+			return error ? error.message : null;
 		},
 		async startGame(r) {
 			const { error } = await sb.from("games").insert(r);
 			if (error) console.warn("Couldn't record the game:", error.message);
+			return error ? error.message : null;
 		},
 		async updateGame(id, p) {
 			const now = new Date().toISOString();
@@ -102,6 +106,7 @@ export function realCloud(): Cloud {
 				.update({ rounds: p.rounds, updated_at: now, ended_at: p.ended ? now : null, outcome: p.outcome })
 				.eq("id", id);
 			if (error) console.warn("Couldn't update the game record:", error.message);
+			return error ? error.message : null;
 		},
 		async isAdmin() {
 			const { data, error } = await sb.rpc("is_admin");
@@ -133,7 +138,11 @@ export function fakeCloud(): Cloud {
 		else sessionStorage.removeItem("fakecloud:email");
 		for (const l of listeners) l();
 	};
-	(window as unknown as { fakeCloudData: unknown }).fakeCloudData = { games, visits };
+	// ?fakecloud=refuse: every record is refused, until fakeCloudData.refuse is set to false
+	const data = { games, visits, refuse: new URLSearchParams(location.search).get("fakecloud") === "refuse" };
+	(window as unknown as { fakeCloudData: unknown }).fakeCloudData = data;
+	const refuse = () => data.refuse;
+	const REFUSED = "permission denied (test)";
 	return {
 		email: () => email,
 		ready: async () => {},
@@ -141,11 +150,21 @@ export function fakeCloud(): Cloud {
 		sendCode: async (address) => (address.includes("@") ? null : "That doesn't look like an email address."),
 		verifyCode: async (address, code) => (code.trim() === "123456" ? (set(address), null) : "That code is wrong or has expired. Check it, or send a new one."),
 		signOut: async () => set(null),
-		recordVisit: async () => void visits.push({ at: new Date().toISOString(), signed_in: email !== null }),
-		startGame: async (r) => void games.set(r.id, { ...r, ended: false, outcome: null, host: email!, started_at: new Date().toISOString() }),
+		recordVisit: async () => {
+			if (refuse()) return REFUSED;
+			visits.push({ at: new Date().toISOString(), signed_in: email !== null });
+			return null;
+		},
+		startGame: async (r) => {
+			if (refuse()) return REFUSED;
+			games.set(r.id, { ...r, ended: false, outcome: null, host: email!, started_at: new Date().toISOString() });
+			return null;
+		},
 		updateGame: async (id, p) => {
+			if (refuse()) return REFUSED;
 			const g = games.get(id);
 			if (g) Object.assign(g, p);
+			return null;
 		},
 		isAdmin: async () => email === "admin@example.com",
 		usage: async () => ({

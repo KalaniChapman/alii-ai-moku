@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { landNeighbours } from "../src/engine/board";
 import { aliiMoveCount, emptyOrders, pendingKauwelaPlayers, previewOrders, submitKauwela, withdrawKauwela } from "../src/engine/kauwela";
 import { submitConsolidation, pendingHiringPlayers, randomHiringOrder, submitHiring } from "../src/engine/makahiki";
 import { addUnit, addWaa, createGame, unitsInMoku, unitsOnWaa } from "../src/engine/state";
@@ -257,6 +258,24 @@ describe("waʻa", () => {
 		s = submitAll(s, { 0: { waa: { [w.id]: [{ type: "beach", moku: "waianae" }] }, land: [] } });
 		expect(s.waa[w.id].position).toEqual({ state: "sea", sea: "o3" });
 		expect(s.log.map((l) => l.text).join()).toContain("stays off");
+	});
+
+	it("beaches an empty waʻa if the shore was cleared in an earlier step, but not in the same step", () => {
+		const from = landNeighbours("waianae")[0];
+		for (const launchFirst of [true, false]) {
+			let s = oahuGame();
+			s.owner["waianae"] = 1;
+			s.owner[from] = 0;
+			s.owner["waialua"] = 0;
+			const w = addWaa(s, "waa", 0, launchFirst ? { state: "beached", moku: "waialua", sea: "o3" } : { state: "sea", sea: "o3" });
+			const force = Array.from({ length: 12 }, () => addUnit(s, "koa", 0, { at: "moku", moku: from }));
+			addUnit(s, "pololu", 1, { at: "moku", moku: "waianae" });
+			const beach = { type: "beach" as const, moku: "waianae" };
+			s = submitAll(s, { 0: { waa: { [w.id]: launchFirst ? [{ type: "launch" }, beach] : [beach] }, land: [{ units: force.map((u) => u.id), path: ["waianae"] }] } });
+			expect(s.owner["waianae"]).toBe(0); // the march wins in step 1 either way
+			// beaching in step 2 finds the shore friendly; beaching in step 1 comes before the march
+			expect(s.waa[w.id].position).toEqual(launchFirst ? { state: "beached", moku: "waianae", sea: "o3" } : { state: "sea", sea: "o3" });
+		}
 	});
 
 	it("loads units at the beach as part of launching, in the same step", () => {

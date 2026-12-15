@@ -306,6 +306,36 @@ let isAdminUser = false;
 let deleteConfirm = false;
 let recordId: string | null = null; // this game's usage record
 let recordSynced = ""; // the progress last sent
+let recordProblem: string | null = null; // why the last usage record couldn't be saved (shown to admins)
+
+// Note whether a usage record was saved. Players aren't troubled with it: the game itself
+// is unaffected. Redraws only when the message changes, since drawing can send a record.
+function noteRecord(what: string, error: string | null): void {
+	const problem = error === null ? null : `${what} couldn't be recorded: ${error}`;
+	if (problem === recordProblem) return;
+	recordProblem = problem;
+	if (isAdminUser) draw();
+}
+
+// Count one visit per browser session. Marked as counted only once it is saved, so a
+// visit that was refused is tried again the next time the page loads.
+async function countVisit(): Promise<void> {
+	if (!cloud) return;
+	const KEY = "alii-ai-moku:visit";
+	try {
+		if (sessionStorage.getItem(KEY) !== null) return;
+	} catch {
+		// storage blocked: count the visit anyway
+	}
+	const error = await cloud.recordVisit();
+	noteRecord("A visit", error);
+	if (error !== null) return;
+	try {
+		sessionStorage.setItem(KEY, "1");
+	} catch {
+		// storage blocked: a reload will count again
+	}
+}
 
 function gameProgress(): GameProgress {
 	return {
@@ -322,7 +352,7 @@ function syncRecord(): void {
 	const key = JSON.stringify(p);
 	if (key === recordSynced) return;
 	recordSynced = key;
-	void cloud.updateGame(recordId, p);
+	void cloud.updateGame(recordId, p).then((error) => noteRecord("This game's progress", error));
 }
 
 function startRecord(): void {
@@ -333,7 +363,8 @@ function startRecord(): void {
 	const progress = gameProgress();
 	recordSynced = JSON.stringify(progress);
 	const o = game.options!;
-	void cloud.startGame({ id: recordId, players: game.players.length, deal: o.deal, placement: o.placement, hotseat_privacy: o.hotseatPrivacy, rounds: progress.rounds });
+	void cloud.startGame({ id: recordId, players: game.players.length, deal: o.deal, placement: o.placement, hotseat_privacy: o.hotseatPrivacy, rounds: progress.rounds })
+		.then((error) => noteRecord("This game", error));
 }
 
 async function refreshAdmin(): Promise<void> {
@@ -481,6 +512,7 @@ function usageDialog(): string {
 	}
 	return `<div class="dialog usage-dialog" role="dialog" aria-modal="true">
 		<h2>Usage</h2>
+		${recordProblem ? `<div class="errors"><p>${esc(recordProblem)}</p></div>` : ""}
 		${body}
 		<div class="dialog-buttons"><button data-act="usage-refresh">Refresh</button><button class="primary" data-act="info-close">Close</button></div>
 	</div>`;
@@ -1114,8 +1146,10 @@ function handleAction(act: string, data: DOMStringMap): void {
 			signIn.showPrivacy = !signIn.showPrivacy;
 			break;
 		case "sign-out":
+			// the game keeps its record, so its rounds count again once its host signs back in
+			// (the database ignores updates from anyone else)
 			if (cloud) void cloud.signOut().then(() => draw());
-			recordId = null;
+			recordSynced = "";
 			isAdminUser = false;
 			break;
 		case "privacy":
@@ -1805,6 +1839,7 @@ function sidebar(): string {
 	if (realGame) html += `<p class="hint">Saved automatically in this browser after every change.</p>`;
 	const account = cloud?.email();
 	html += `<p class="seed">${account ? `Signed in as ${esc(account)} · <button class="link" data-act="sign-out">sign out</button> · ` : ""}<button class="link" data-act="privacy">privacy</button>${isAdminUser ? ` · <button class="link" data-act="usage">usage</button>` : ""}</p>`;
+	if (isAdminUser && recordProblem) html += `<div class="errors"><p>${esc(recordProblem)}</p></div>`;
 	html += `<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>`;
 	return html;
 }
@@ -2054,6 +2089,15 @@ function waaPanel(waaId: WaaId): string {
 	return html + `</div>`;
 }
 
+// An empty waʻa beaches only if no enemy units are there when its turn comes. Within a step
+// waʻa act before land moves, so a march has to clear the shore by the end of the step before.
+function emptyBeachNote(waaId: string, actions: WaaAction[], i: number): string {
+	const step = waaSteps(game.waa[waaId].position, actions.slice(0, i + 1)).steps.length;
+	return step > 1
+		? `Enemy-held now: an empty waʻa will beach here only if the shore is clear by the end of step ${step - 1}.`
+		: "Enemy-held now: an empty waʻa will beach here only if the shore is clear when it arrives.";
+}
+
 function ordersList(editable: boolean): string {
 	const items: string[] = [];
 	const x = (act: string, extra: string, title: string) => (editable ? ` <button class="x" data-act="${act}" ${extra} title="${title}">✕</button>` : "");
@@ -2075,7 +2119,7 @@ function ordersList(editable: boolean): string {
 				const aboard = unitsOnWaa(before, waaId);
 				est = aboard.length
 					? `<div class="hint">Enemy-held: everyone aboard lands and fights.</div>` + estimateText(aboard, a.moku, true) + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "")
-					: `<div class="estimate bad">Enemy-held shore: an empty waʻa won't beach here.</div>`;
+					: `<div class="estimate bad">${emptyBeachNote(waaId, actions, i)}</div>`;
 			}
 			return `<li>${describeAction(a)}${x("rm-waa-action", `data-waa="${waaId}" data-i="${i}"`, "Remove this and later steps")}${est}</li>`;
 		}).join("");
@@ -2561,15 +2605,7 @@ draw();
 if (cloud) {
 	cloud.onChange(() => void refreshAdmin());
 	void cloud.ready().then(() => {
-		// one visit per browser session
-		let counted = false;
-		try {
-			counted = sessionStorage.getItem("alii-ai-moku:visit") !== null;
-			sessionStorage.setItem("alii-ai-moku:visit", "1");
-		} catch {
-			counted = false;
-		}
-		if (!counted) void cloud.recordVisit();
+		void countVisit();
 		void refreshAdmin();
 	});
 }

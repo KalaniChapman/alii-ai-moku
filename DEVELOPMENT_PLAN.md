@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 16 December 2026 (rev. 26)
+Last updated: 16 December 2026 (rev. 27)
 
 ## Goal
 
@@ -30,7 +30,7 @@ open a link, submit their orders, and can watch the board at any time.
 | No retreat mid-battle | Once a battle begins there is no retreating, breaking off or fleeing: land battles are fought until one side is gone; sea battles last up to 3 rounds. Defenders may still withdraw ahead of a landing (whole force, no battle, no cost), a fleet may still avoid a sea battle before it starts (50%), and defenders still withdraw after honouring a lost duel. The +1 (enemy fled from your aliʻi) and −2 (your aliʻi retreated) mana events are gone. | Decided 15 Dec: simulations showed break-off triggered too late to save units (≈0.1–0.3 saved, 0.4–1.4 fewer enemy kills); all-or-nothing battles are simpler and fit the setting. |
 | Watching results | Kauwela and Makahiki play back one move at a time (or whole steps, by toggle), pieces sliding between positions. Battles: the map zooms in and a battle box plays the fight phase by phase: unit tiles for each side, every die shown, hits lit, casualties struck out, with a dice log; the outcome stays hidden until the box closes. Pause, step, speed, skip, replay. | Requested 9 Dec. Battle box modelled on the Shogun calculator's play-by-play. |
 | Combat chart | Revised chart (9 Dec), replacing 4.2's: Ihe 8+, Maʻa 7+, Pīkoi trip 8+ then kill 5+, Pololū 9+, Koa 7+, Lua 6+, aliʻi 6+ (7+ missile in round 1), on a d12. At sea: each value +1, one shot a round, a hit kills; pīkoi don't trip at sea. | The 4.2 document's naval percentages are retired. |
-| Beaching on an enemy-held shore | A landing in force: everyone aboard comes ashore and fights (free attack applies). An empty waʻa won't beach there; none in Makahiki. | Confirmed 9 Dec: any landing in enemy territory is an invasion. |
+| Beaching on an enemy-held shore | A landing in force: everyone aboard comes ashore and fights (free attack applies). An empty waʻa won't beach there unless the shore is clear of enemy units by the time its beach order comes up (waʻa act before marches within a step, so a march must clear it in an earlier step); the order isn't retried. None in Makahiki. | Confirmed 9 Dec: any landing in enemy territory is an invasion. |
 | Scuttling wa'a | A planning order: destroy one of your own beached wa'a | Confirmed 8 Dec. Rare, but lets a defender keep wa'a out of an attacker's hands. |
 | Landing free attack | A full round for the defenders (missile and melee). An aliʻi in it shoots in the free attack and again in the first normal round. | Confirmed 10 Dec. Landing against a prepared defender needs numbers (roughly 1.5× for even odds). |
 | Lua | Improve by round on land: 6+, 5+, 4+, 3+ | Confirmed 10 Dec: rare, late-game units; represents training and stamina. |
@@ -132,6 +132,8 @@ You will need to create these accounts; I can do the rest.
    - Saving (automatic, and to and from a file).
    - Code in the public repository `KalaniChapman/alii-ai-moku`; a GitHub Actions workflow tests, builds and publishes on every push to `main`.
    - Licence: none granted yet (all rights reserved).
+   - Sign-in by emailed link or code, and usage records (Supabase): visits, and each game's setup, rounds and ending. The usage report (admins only) is read live each time it is opened or refreshed. A game is recorded only when it is started signed in on the website.
+   - Records fixed 16 Dec: the database script grants the website access to the `games` and `visits` tables (needed by Supabase projects made since 30 May 2026); a visit counts only once it is saved; admins see a message when a record can't be saved; signing out and back in keeps the game's record.
 8. **Online**
    - Database schema and sign-in (for testing: a private link per player instead of email sign-in)
    - Create a game and invite players

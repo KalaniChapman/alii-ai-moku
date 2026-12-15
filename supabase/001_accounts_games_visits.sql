@@ -60,6 +60,13 @@ create policy "hosts see their own games"
 	on public.games for select to authenticated
 	using (host = auth.uid());
 
+-- ---------- access for the website ----------
+-- Supabase projects made since 30 May 2026 don't open new tables to the website by
+-- default, so each needs a grant. The policies above still decide which rows.
+
+grant insert on public.visits to anon, authenticated;
+grant select, insert, update on public.games to authenticated;
+
 -- ---------- functions ----------
 
 -- Is the signed-in account an admin? (shows the usage link in the game)
