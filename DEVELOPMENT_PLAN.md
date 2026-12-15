@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 15 December 2026 (rev. 25)
+Last updated: 16 December 2026 (rev. 26)
 
 ## Goal
 
@@ -128,9 +128,10 @@ You will need to create these accounts; I can do the rest.
    - Placing starting units by clicking moku, with "place the rest for me"; the aliʻi's waʻa beach chosen in two steps; withdraw and edit until the last player submits.
    - Hot-seat secrecy in every round (15 Dec).
    - 135 automated tests.
-7. **Stand-alone demo** — the hot-seat game on GitHub Pages, no server.
-   - Saving (automatic, and to and from a file) — *done (15 Dec)*.
-   - To do: connect GitHub to Claude; create an empty public repository (`alii-ai-moku`); push, with a GitHub Actions workflow that builds and publishes on every change; switch Pages to "GitHub Actions" in the repository settings.
+7. **Stand-alone demo** — *done (16 Dec)*: the hot-seat game at https://kalanichapman.github.io/alii-ai-moku/, no server.
+   - Saving (automatic, and to and from a file).
+   - Code in the public repository `KalaniChapman/alii-ai-moku`; a GitHub Actions workflow tests, builds and publishes on every push to `main`.
+   - Licence: none granted yet (all rights reserved).
 8. **Online**
    - Database schema and sign-in (for testing: a private link per player instead of email sign-in)
    - Create a game and invite players
