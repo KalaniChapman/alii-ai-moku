@@ -1,0 +1,617 @@
+// Kauwela: the season of war. Every player submits orders; when all are in, they resolve
+// step by step. Naval steps come first (each waʻa does one action per step), then land steps
+// (each group moves one moku per step). Within a step, players act in priority order.
+//
+// A landing or march into a moku with enemy units in it is a battle, fought there and then
+// (battles.ts); so is a waʻa entering coastal waters where an enemy fleet is at sea.
+//
+// Attacks and moves (decided 12 Dec 2026). Each unit may start one attack per Kauwela, or
+// its aliʻi's number (2 at mana 5, 3 at mana 10) while with the aliʻi's force or fleet:
+// marching into an enemy-held moku, landing in one, or engaging enemy waʻa at sea all count.
+// Defending never counts. Units out of attacks can still move, by land or sea. Each unit
+// marches one moku (or its aliʻi's moves); landing and sailing don't use land moves. Units
+// may board after marching, and march on after landing.
+// The aliʻi's fleet: the waʻa carrying the aliʻi, and any of the player's waʻa at sea in the
+// same sea zone as it (or beached on the same beach) at the end of an action, from then until
+// the Kauwela ends. Fleet
+// waʻa sail the aliʻi's range (2 × its moves; range already used counts) and their units
+// use the aliʻi's attacks.
+// Waʻa actions (decided 12 Dec 2026): 3 per waʻa, plus 2 for each move level of the aliʻi
+// (5 at mana 3, 7 at mana 8) while in the aliʻi's fleet, checked as each action happens.
+// A battle at sea costs no action: the waʻa paid for it with the sea move or launch that
+// brought it there. A fleet that stays put and chooses to fight an arriving enemy pays nothing
+// but the attack (it is defending aggressively).
+
+import { hasBeach, isAdjacent, landNeighbours, moku, region, sea } from "./board";
+import { attackMoku, navalContact } from "./battles";
+import { leaderlessDefections } from "./mana";
+import { aliiAttackCount, WAA_STATS } from "./rules";
+import type { AttackGate } from "./battles";
+import { clone, log, setOwner, unitsInMoku, unitsOnWaa } from "./state";
+import type { BattleReport, GameState, KauwelaOrders, LandMove, PlayerId, ReplayFrame, Result, Unit, UnitId, Waa, WaaAction, WaaId, WaaPosition } from "./types";
+import type { RegionId } from "./board";
+
+// Number of moves an aliʻi (and units travelling with it) gets, by mana (4.2 rules)
+export function aliiMoveCount(mana: number): number {
+	if (mana >= 8) return 3;
+	if (mana >= 3) return 2;
+	return 1;
+}
+
+export const BASE_WAA_RANGE = 2;
+// Actions other than sailing (launch, beach, take aboard, put ashore, scuttle) per waʻa per Kauwela
+export const WAA_ACTION_LIMIT = 3;
+// Extra actions for each move level of the aliʻi, for waʻa in its fleet
+export const WAA_ACTIONS_PER_MOVE = 2;
+
+export function countsAsAction(a: WaaAction): boolean {
+	return a.type !== "move";
+}
+
+// Group a waʻa's actions into resolution steps. Taking units aboard while beached is part
+// of launching (or of whatever the waʻa does next), so it takes no step of its own and
+// doesn't count against the action limit.
+export function waaSteps(start: WaaPosition, actions: WaaAction[]): { steps: WaaAction[][]; actionCount: number } {
+	const steps: WaaAction[][] = [];
+	let pending: WaaAction[] = [];
+	let beached = start.state === "beached";
+	let actionCount = 0;
+	for (const a of actions) {
+		if (a.type === "embark" && beached) {
+			pending.push(a);
+			continue;
+		}
+		if (countsAsAction(a)) actionCount++;
+		steps.push([...pending, a]);
+		pending = [];
+		if (a.type === "launch") beached = false;
+		if (a.type === "beach") beached = true;
+	}
+	if (pending.length) steps.push(pending);
+	return { steps, actionCount };
+}
+
+// Sea zones a waʻa may move this Kauwela: 2, multiplied by the aliʻi's moves when the
+// player's aliʻi is aboard or the waʻa has joined the aliʻi's fleet (checked at each move)
+export function waaRange(state: GameState, waa: Waa, fleet?: Set<WaaId>): number {
+	return BASE_WAA_RANGE * (inAliiFleet(state, waa, fleet) ? aliiMoveCount(state.players[waa.owner].mana) : 1);
+}
+
+// Actions a waʻa may take this Kauwela: 3, or 3 + 2 per extra aliʻi move (5, 7) when the
+// player's aliʻi is aboard or the waʻa has joined the aliʻi's fleet (checked at each action)
+export function waaActionLimit(state: GameState, waa: Waa, fleet?: Set<WaaId>): number {
+	const moves = inAliiFleet(state, waa, fleet) ? aliiMoveCount(state.players[waa.owner].mana) : 1;
+	return WAA_ACTION_LIMIT + WAA_ACTIONS_PER_MOVE * (moves - 1);
+}
+
+function inAliiFleet(state: GameState, waa: Waa, fleet?: Set<WaaId>): boolean {
+	return !!fleet?.has(waa.id) || unitsOnWaa(state, waa.id).some((u) => u.type === "alii" && u.owner === waa.owner);
+}
+
+// Waʻa with the aliʻi's waʻa join its fleet for the rest of the Kauwela: at sea in the same sea
+// zone, or beached together on the same beach. A beached waʻa must launch to join a fleet at sea.
+function together(a: WaaPosition, b: WaaPosition): boolean {
+	if (a.state === "sea" && b.state === "sea") return a.sea === b.sea;
+	if (a.state === "beached" && b.state === "beached") return a.moku === b.moku && a.sea === b.sea;
+	return false;
+}
+
+function joinFleets(state: GameState, ctx: Ctx): void {
+	for (const w of Object.values(state.waa)) {
+		if (!unitsOnWaa(state, w.id).some((u) => u.type === "alii" && u.owner === w.owner)) continue;
+		ctx.fleet.add(w.id);
+		for (const o of Object.values(state.waa)) {
+			if (o.owner === w.owner && together(o.position, w.position)) ctx.fleet.add(o.id);
+		}
+	}
+}
+
+// How many attacks a force may make: its aliʻi's number if the aliʻi is with it (or it sails in
+// the aliʻi's fleet), otherwise 1
+export function attackAllowance(state: GameState, units: Unit[], carriers: Waa[] = [], fleet?: Set<WaaId>): number {
+	const alii = units.find((u) => u.type === "alii") ?? carriers.flatMap((w) => unitsOnWaa(state, w.id)).find((u) => u.type === "alii" && u.owner === w0owner(carriers));
+	if (alii) return aliiAttackCount(state.players[alii.owner].mana);
+	const fleetWaa = carriers.find((w) => fleet?.has(w.id));
+	return fleetWaa ? aliiAttackCount(state.players[fleetWaa.owner].mana) : 1;
+}
+const w0owner = (ws: Waa[]) => ws[0]?.owner;
+
+// Whether a force still has an attack: every unit in it must
+function canAttack(ctx: Ctx, units: Unit[], allowance: number): boolean {
+	return units.every((u) => (ctx.attacksUsed.get(u.id) ?? 0) < allowance);
+}
+
+function spendAttack(ctx: Ctx, units: Unit[]): void {
+	for (const u of units) ctx.attacksUsed.set(u.id, (ctx.attacksUsed.get(u.id) ?? 0) + 1);
+}
+
+// The naval side of the attack rules, for battles.ts
+function gateFor(state: GameState, ctx: Ctx): AttackGate {
+	return {
+		canInitiate: (fleet: Waa[], units: Unit[]) => canAttack(ctx, units, attackAllowance(state, units, fleet, ctx.fleet)),
+		spend: (units: Unit[]) => spendAttack(ctx, units),
+	};
+}
+
+export function emptyOrders(): KauwelaOrders {
+	return { waa: {}, land: [] };
+}
+
+// Per-resolution bookkeeping
+export interface Ctx {
+	strict: boolean; // validation: report problems instead of skipping them
+	noCombat?: boolean; // Makahiki: landings in occupied moku are not allowed
+	errors: string[];
+	movesUsed: Map<WaaId, number>;
+	actionsUsed: Map<WaaId, number>; // actions (not sailing, not loading while beached) by each waʻa this Kauwela
+	cameBySea: Set<UnitId>; // units landed this Kauwela (a march after landing starts from where they came ashore)
+	landMovesUsed: Map<UnitId, number>; // moku marched by each unit this Kauwela
+	attacksUsed: Map<UnitId, number>; // attacks started by each unit this Kauwela
+	fleet: Set<WaaId>; // waʻa in the aliʻi's fleet this Kauwela
+	halted: Set<LandMove>; // land moves stopped by contact
+	inland: Map<LandMove, number>; // a march after a landing: moku of the path done so far
+	battles: RegionId[]; // where fighting happened since the last replay frame
+	reports: BattleReport[]; // and the battles themselves
+}
+
+export function fail(ctx: Ctx, state: GameState, msg: string, step: string): void {
+	if (ctx.strict) ctx.errors.push(`${step}: ${msg}`);
+	else log(state, `Order not carried out: ${msg}`, step);
+}
+
+function waaLabel(state: GameState, w: Waa): string {
+	return `${state.players[w.owner].name}'s waʻa ${w.name}`;
+}
+
+function enemyUnitsIn(state: GameState, mokuId: string, player: PlayerId) {
+	return unitsInMoku(state, mokuId).filter((u) => u.owner !== player);
+}
+
+export function takeMoku(state: GameState, mokuId: string, player: PlayerId, step: string): void {
+	const prev = state.owner[mokuId];
+	if (prev === player) return;
+	const from = prev === null ? "" : ` from ${state.players[prev].name}`;
+	log(state, `${state.players[player].name} takes ${moku(mokuId).name}${from}`, step);
+	const at = state.log.length;
+	setOwner(state, mokuId, player);
+	for (let i = at; i < state.log.length; i++) state.log[i].step = step; // the training ground note, if any
+}
+
+// The moku a waʻa can reach from where it is: its own beach, or any moku with a beach on its sea zone
+function canReachShore(w: Waa, mokuId: string): boolean {
+	if (w.position.state === "beached") return w.position.moku === mokuId;
+	return hasBeach(mokuId, w.position.sea);
+}
+
+export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ctx, step: string): void {
+	const pid = w.owner;
+	const who = waaLabel(state, w);
+	switch (action.type) {
+		case "launch": {
+			if (w.position.state !== "beached") return fail(ctx, state, `${who} is already at sea`, step);
+			w.position = { state: "sea", sea: w.position.sea };
+			log(state, `${who} launches into ${sea(w.position.sea).name}`, step);
+			if (!ctx.strict && !ctx.noCombat) navalContact(state, w, step, ctx.battles, ctx.reports, gateFor(state, ctx));
+			return;
+		}
+		case "move": {
+			if (w.position.state !== "sea") return fail(ctx, state, `${who} must launch before moving`, step);
+			const to = region(action.to);
+			if (to.kind !== "sea" || !isAdjacent(w.position.sea, action.to)) {
+				return fail(ctx, state, `${who} cannot sail from ${sea(w.position.sea).name} to ${to.name}`, step);
+			}
+			const used = ctx.movesUsed.get(w.id) ?? 0;
+			const range = waaRange(state, w, ctx.fleet);
+			if (used >= range) return fail(ctx, state, `${who} has used all ${range} of its moves`, step);
+			ctx.movesUsed.set(w.id, used + 1);
+			w.position = { state: "sea", sea: action.to };
+			log(state, `${who} sails into ${to.name}`, step);
+			if (!ctx.strict) navalContact(state, w, step, ctx.battles, ctx.reports, gateFor(state, ctx));
+			return;
+		}
+		case "beach": {
+			if (w.position.state !== "sea") return fail(ctx, state, `${who} is already ashore`, step);
+			if (!hasBeach(action.moku, w.position.sea)) {
+				return fail(ctx, state, `${moku(action.moku).name} has no beach on ${sea(w.position.sea).name}`, step);
+			}
+			const seaId = w.position.sea;
+			const aboard = unitsOnWaa(state, w.id);
+			// Beaching where enemy units hold the shore is a landing in force: everyone aboard
+			// comes ashore and fights (the defenders get their free attack, as with any landing)
+			if (enemyUnitsIn(state, action.moku, pid).length > 0) {
+				if (ctx.noCombat) {
+					if (ctx.strict) return fail(ctx, state, `${moku(action.moku).name} is occupied by another player; no landings there in Makahiki`, step);
+					log(state, `${who} cannot beach at ${moku(action.moku).name}: another player's units are there`, step);
+					return;
+				}
+				if (aboard.length === 0 && !ctx.strict) {
+					log(state, `${who} stays off ${moku(action.moku).name}: enemy units hold the shore and no one is aboard`, step);
+					return;
+				}
+				if (ctx.strict) {
+					// planning preview: assume the landing succeeds, so later orders see the units ashore
+					w.position = { state: "beached", moku: action.moku, sea: seaId };
+					for (const u of aboard) {
+						u.location = { at: "moku", moku: action.moku };
+						ctx.cameBySea.add(u.id);
+					}
+					return;
+				}
+				if (!canAttack(ctx, aboard, attackAllowance(state, aboard, [w], ctx.fleet))) {
+					log(state, `${who} stays off ${moku(action.moku).name}: those aboard have no attacks left this Kauwela`, step);
+					return;
+				}
+				spendAttack(ctx, aboard);
+				log(state, `${who} beaches at ${moku(action.moku).name}, held by the enemy: everyone aboard lands`, step);
+				const end = attackMoku(state, aboard, action.moku, { kind: "waa", waa: w.id, sea: seaId }, step, ctx.battles, ctx.reports);
+				if (end !== "won" || !state.waa[w.id]) return; // the waʻa stays at sea with any survivors
+				w.position = { state: "beached", moku: action.moku, sea: seaId };
+				for (const u of aboard) if (state.units[u.id]) ctx.cameBySea.add(u.id);
+				takeMoku(state, action.moku, pid, step);
+				return;
+			}
+			w.position = { state: "beached", moku: action.moku, sea: seaId };
+			log(state, `${who} beaches at ${moku(action.moku).name}`, step);
+			return;
+		}
+		case "embark": {
+			if (!canReachShore(w, action.moku)) return fail(ctx, state, `${who} cannot reach ${moku(action.moku).name}`, step);
+			const capacity = WAA_STATS[w.type].capacity;
+			let aboard = unitsOnWaa(state, w.id).length;
+			let taken = 0;
+			for (const id of action.units) {
+				const u = state.units[id];
+				if (!u || u.owner !== pid || u.location.at !== "moku" || u.location.moku !== action.moku) {
+					fail(ctx, state, `a unit to pick up is not in ${moku(action.moku).name}`, step);
+					continue;
+				}
+				if (aboard >= capacity) {
+					fail(ctx, state, `${who} is full (${capacity} units)`, step);
+					break;
+				}
+				u.location = { at: "waa", waa: w.id };
+				aboard++;
+				taken++;
+			}
+			if (taken) log(state, `${who} takes ${taken} unit${taken > 1 ? "s" : ""} aboard at ${moku(action.moku).name}`, step);
+			return;
+		}
+		case "land": {
+			if (!canReachShore(w, action.moku)) return fail(ctx, state, `${who} cannot reach ${moku(action.moku).name}`, step);
+			const units = action.units.map((id) => state.units[id]).filter((u) => u && u.location.at === "waa" && u.location.waa === w.id);
+			if (units.length < action.units.length) fail(ctx, state, `some units to land are not aboard ${w.name}`, step);
+			if (units.length === 0) return;
+			if (ctx.noCombat && enemyUnitsIn(state, action.moku, pid).length > 0) {
+				if (ctx.strict) return fail(ctx, state, `${moku(action.moku).name} is occupied by another player; no landings there in Makahiki`, step);
+				log(state, `${who} cannot land at ${moku(action.moku).name}: another player got there first; the units stay aboard`, step);
+				return;
+			}
+			if (!ctx.strict && enemyUnitsIn(state, action.moku, pid).length > 0) {
+				const seaId = w.position.sea;
+				if (!canAttack(ctx, units, attackAllowance(state, units, [w], ctx.fleet))) {
+					log(state, `${who} can't land at ${moku(action.moku).name}: the units have no attacks left this Kauwela, and stay aboard`, step);
+					return;
+				}
+				spendAttack(ctx, units);
+				const end = attackMoku(state, units, action.moku, { kind: "waa", waa: w.id, sea: seaId }, step, ctx.battles, ctx.reports);
+				if (end !== "won") return; // survivors (if any) are still aboard
+				for (const u of units) if (state.units[u.id]) ctx.cameBySea.add(u.id);
+				takeMoku(state, action.moku, pid, step);
+				return;
+			}
+			for (const u of units) {
+				u.location = { at: "moku", moku: action.moku };
+				ctx.cameBySea.add(u.id);
+			}
+			log(state, `${who} lands ${units.length} unit${units.length > 1 ? "s" : ""} at ${moku(action.moku).name}`, step);
+			takeMoku(state, action.moku, pid, step);
+			return;
+		}
+		case "scuttle": {
+			if (w.position.state !== "beached") return fail(ctx, state, `${who} must be beached to be scuttled`, step);
+			if (unitsOnWaa(state, w.id).length > 0) return fail(ctx, state, `${who} must be empty to be scuttled`, step);
+			delete state.waa[w.id];
+			log(state, `${who} is scuttled at ${moku(w.position.moku).name}`, step);
+			return;
+		}
+	}
+}
+
+// Where a land move sets out from: its aliʻi's moku, or else its first unit's
+function startOf(state: GameState, move: LandMove): RegionId | null {
+	const units = move.units.map((id) => state.units[id]).filter((u) => u && u.location.at === "moku");
+	const lead = units.find((u) => u.type === "alii") ?? units[0];
+	return lead && lead.location.at === "moku" ? lead.location.moku : null;
+}
+
+// Moku a marching force may move: 1, or the aliʻi's moves if it is with them
+function landMoveLimit(state: GameState, move: LandMove): number {
+	const hasAlii = move.units.some((id) => state.units[id]?.type === "alii");
+	const owner = state.units[move.units[0]]?.owner;
+	return hasAlii && owner !== undefined ? aliiMoveCount(state.players[owner].mana) : 1;
+}
+
+// A march after a landing: how far it may go (the force's land moves; the landing used none)
+export function inlandLimit(state: GameState, units: Unit[]): number {
+	const alii = units.find((u) => u.type === "alii");
+	return alii ? aliiMoveCount(state.players[alii.owner].mana) : 1;
+}
+
+// Check a march after a landing. The units are aboard a waʻa when the Kauwela starts.
+function checkInland(state: GameState, pid: PlayerId, move: LandMove, ctx: Ctx): void {
+	const label = "Marching on after landing";
+	const units = move.units.map((id) => state.units[id]);
+	for (const u of units) if (!u || u.owner !== pid) return fail(ctx, state, "a march includes a unit that isn't yours", label);
+	const limit = inlandLimit(state, units);
+	if (move.path.length > limit) return fail(ctx, state, `the force has ${limit} land move${limit > 1 ? "s" : ""}; the march is ${move.path.length} moku`, label);
+	let at = move.fromLanding!;
+	for (const next of move.path) {
+		if (!landNeighbours(at).includes(next)) return fail(ctx, state, `${moku(at).name} does not border ${region(next).name} by land`, label);
+		at = next;
+	}
+}
+
+// March one moku: into an empty or friendly moku, or an attack if enemy units are there.
+// Returns false if the march stops.
+function marchOne(state: GameState, pid: PlayerId, units: Unit[], here: RegionId, target: RegionId, allowance: { moves: number; attacks: number }, ctx: Ctx, step: string, how: string): boolean {
+	const name = state.players[pid].name;
+	if (units.some((u) => (ctx.landMovesUsed.get(u.id) ?? 0) >= allowance.moves)) {
+		log(state, `${name}'s force in ${moku(here).name} has used its land moves this Kauwela and stops`, step);
+		return false;
+	}
+	for (const u of units) ctx.landMovesUsed.set(u.id, (ctx.landMovesUsed.get(u.id) ?? 0) + 1);
+	if (!ctx.strict && enemyUnitsIn(state, target, pid).length > 0) {
+		if (!canAttack(ctx, units, allowance.attacks)) {
+			log(state, `${name}'s force in ${moku(here).name} has no attacks left this Kauwela and stops`, step);
+			return false;
+		}
+		spendAttack(ctx, units);
+		const end = attackMoku(state, units, target, { kind: "moku", moku: here }, step, ctx.battles, ctx.reports);
+		if (end !== "won") return false;
+		takeMoku(state, target, pid, step);
+		return true;
+	}
+	for (const u of units) u.location = { at: "moku", moku: target };
+	log(state, `${name} ${how} ${units.length} unit${units.length > 1 ? "s" : ""} from ${moku(here).name} to ${moku(target).name}`, step);
+	takeMoku(state, target, pid, step);
+	return true;
+}
+
+// One moku of a march after a landing, once the force is ashore where it landed (or further along)
+function doInlandStep(state: GameState, pid: PlayerId, move: LandMove, ctx: Ctx, step: string): void {
+	if (ctx.halted.has(move)) return;
+	const k = ctx.inland.get(move) ?? 0;
+	if (k >= move.path.length) return;
+	const here = k === 0 ? move.fromLanding! : move.path[k - 1];
+	const units = move.units
+		.map((id) => state.units[id])
+		.filter((u) => u && u.location.at === "moku" && u.location.moku === here && (k > 0 || ctx.cameBySea.has(u.id)));
+	if (!units.length) return; // not ashore yet (or the landing failed)
+	ctx.inland.set(move, k + 1);
+	const alii = units.find((u) => u.type === "alii");
+	const allowance = alii
+		? { moves: aliiMoveCount(state.players[pid].mana), attacks: aliiAttackCount(state.players[pid].mana) }
+		: { moves: 1, attacks: 1 };
+	if (!marchOne(state, pid, units, here, move.path[k], allowance, ctx, step, "marches")) ctx.halted.add(move);
+}
+
+// Check a land move against the state at the start of the land steps
+function checkLandMove(state: GameState, pid: PlayerId, move: LandMove, ctx: Ctx, used: Set<UnitId>): void {
+	const label = "Land move";
+	if (move.units.length === 0) return fail(ctx, state, "a land move has no units", label);
+	if (move.path.length === 0) return fail(ctx, state, "a land move has no destination", label);
+	if (move.fromLanding) return checkInland(state, pid, move, ctx);
+	const start = startOf(state, move);
+	const withAlii = move.units.some((id) => state.units[id]?.type === "alii");
+	// an aliʻi gathers up units it passes on the way; they then share its moves and attacks
+	const joinAt = new Set(withAlii ? move.path.slice(0, -1) : []);
+	for (const id of move.units) {
+		const u = state.units[id];
+		if (!u || u.owner !== pid) return fail(ctx, state, "a land move includes a unit that isn't yours", label);
+		if (used.has(id)) return fail(ctx, state, "a unit is given two land moves from the same place", label);
+		used.add(id);
+		if (u.location.at !== "moku") return fail(ctx, state, "a unit given a land move will be aboard a waʻa when it should set off (to march after landing, add the march to the landing)", label);
+		if (u.location.moku !== start && !joinAt.has(u.location.moku)) {
+			return fail(ctx, state, withAlii ? "units joining an aliʻi must be in a moku on its route" : "units moving together must start in the same moku", label);
+		}
+	}
+	const limit = landMoveLimit(state, move);
+	if (move.path.length > limit) {
+		return fail(ctx, state, `a land move of ${move.path.length} moku exceeds the limit of ${limit}`, label);
+	}
+	let at = start;
+	if (!at) return;
+	for (const next of move.path) {
+		if (!landNeighbours(at).includes(next)) {
+			return fail(ctx, state, `${moku(at).name} does not border ${region(next).name} by land`, label);
+		}
+		at = next;
+	}
+}
+
+function doLandStep(state: GameState, pid: PlayerId, move: LandMove, k: number, ctx: Ctx, step: string): void {
+	if (move.fromLanding) return doInlandStep(state, pid, move, ctx, step);
+	if (ctx.halted.has(move) || k >= move.path.length) return;
+	const from = k === 0 ? startOf(state, move) : move.path[k - 1];
+	// units that joined along the way are picked up here too
+	const units = move.units
+		.map((id) => state.units[id])
+		.filter((u) => u && u.location.at === "moku" && u.location.moku === from);
+	if (units.length === 0) {
+		ctx.halted.add(move);
+		return;
+	}
+	const here = (units[0].location as { moku: string }).moku;
+	const target = move.path[k];
+	if (!landNeighbours(here).includes(target)) {
+		ctx.halted.add(move);
+		return fail(ctx, state, `${moku(here).name} does not border ${region(target).name}`, step);
+	}
+	const alii = units.find((u) => u.type === "alii");
+	const allowance = alii
+		? { moves: aliiMoveCount(state.players[pid].mana), attacks: aliiAttackCount(state.players[pid].mana) }
+		: { moves: 1, attacks: 1 };
+	if (!marchOne(state, pid, units, here, target, allowance, ctx, step, "moves")) ctx.halted.add(move);
+}
+
+export function newCtx(strict: boolean): Ctx {
+	return { strict, errors: [], movesUsed: new Map(), actionsUsed: new Map(), cameBySea: new Set(), landMovesUsed: new Map(), attacksUsed: new Map(), fleet: new Set(), halted: new Set(), inland: new Map(), battles: [], reports: [] };
+}
+
+// Snapshot of where everything is, for replaying a resolution one move at a time
+export function snapshot(state: GameState, label: string, logFrom: number, battles?: RegionId[], player?: PlayerId, fights?: BattleReport[]): ReplayFrame {
+	return {
+		label,
+		...(player !== undefined ? { player } : {}),
+		...(battles?.length ? { battles: [...new Set(battles)] } : {}),
+		...(fights?.length ? { fights: fights.slice() } : {}),
+		units: structuredClone(state.units),
+		waa: structuredClone(state.waa),
+		owner: { ...state.owner },
+		log: state.log.slice(logFrom).map((l) => l.text),
+	};
+}
+
+// Run orders through the steps. Each step is one waʻa action for every waʻa (players in
+// priority order), then one moku of every land move (same order). So naval forces get a
+// slight initiative, but land attacks happen in step 1, and later landings may find the
+// situation ashore has changed.
+// In strict mode (validation and previews) only the given players' orders run, problems
+// are collected, and contacts are not checked.
+function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, order: PlayerId[], strict: boolean, frames?: ReplayFrame[]): Ctx {
+	const ctx = newCtx(strict);
+	// each waʻa's actions grouped into steps, worked out from where it starts
+	const waaPlan = new Map<WaaId, WaaAction[][]>();
+	for (const pid of order) {
+		for (const [waaId, actions] of Object.entries(orders[pid]?.waa ?? {})) {
+			const w = state.waa[waaId];
+			waaPlan.set(waaId, w ? waaSteps(w.position, actions).steps : actions.map((a) => [a]));
+		}
+	}
+	const navalSteps = Math.max(0, ...[...waaPlan.values()].map((g) => g.length));
+	const navalStepsOf = (_m: LandMove) => navalSteps;
+	// a march inland starts once its force is ashore, which may be as late as the last naval step
+	const landSteps = Math.max(0, ...order.flatMap((pid) => (orders[pid]?.land ?? []).map((m) => m.path.length + (m.fromLanding ? navalStepsOf(m) : 0))));
+	const steps = Math.max(navalSteps, landSteps);
+	frames?.push(snapshot(state, "Start", state.log.length));
+	joinFleets(state, ctx);
+	// One replay frame per waʻa action and per land move, so the replay can show them one by one.
+	// Nothing logged means nothing happened, so no frame.
+	let logFrom = state.log.length;
+	const mark = (step: string, pid: PlayerId): void => {
+		if (frames && state.log.length > logFrom) frames.push(snapshot(state, step, logFrom, ctx.battles, pid, ctx.reports));
+		logFrom = state.log.length;
+		ctx.battles = [];
+		ctx.reports = [];
+	};
+	for (let i = 0; i < steps; i++) {
+		const step = `Step ${i + 1}`;
+		logFrom = state.log.length;
+		ctx.battles = [];
+		ctx.reports = [];
+		for (const pid of order) {
+			for (const waaId of Object.keys(orders[pid]?.waa ?? {})) {
+				const group = waaPlan.get(waaId)?.[i];
+				if (!group) continue;
+				for (const action of group) {
+					const w = state.waa[waaId];
+					if (!w) {
+						if (strict) ctx.errors.push(`${step}: waʻa ${waaId} no longer exists`);
+						break;
+					}
+					if (w.owner !== pid) {
+						ctx.errors.push(`${step}: waʻa ${w.name} is not yours`);
+						break;
+					}
+					// the action limit, checked as each action happens (joining the fleet raises it)
+					const free = action.type === "embark" && w.position.state === "beached";
+					if (countsAsAction(action) && !free) {
+						const used = ctx.actionsUsed.get(w.id) ?? 0;
+						const limit = waaActionLimit(state, w, ctx.fleet);
+						if (used >= limit) {
+							fail(ctx, state, `Waʻa ${w.name} has used all its actions; the limit is ${limit} (sailing between sea zones doesn't count)`, step);
+							continue;
+						}
+						ctx.actionsUsed.set(w.id, used + 1);
+					}
+					doWaaAction(state, w, action, ctx, step);
+					joinFleets(state, ctx);
+				}
+				mark(step, pid);
+			}
+		}
+		if (i === 0 && strict) {
+			// Land moves are checked against the board as it stands when they start
+			const used = new Set<UnitId>();
+			for (const pid of order) for (const m of orders[pid]?.land ?? []) checkLandMove(state, pid, m, ctx, used);
+			if (ctx.errors.length) return ctx;
+		}
+		for (const pid of order) {
+			for (const m of orders[pid]?.land ?? []) {
+				doLandStep(state, pid, m, i, ctx, step);
+				mark(step, pid);
+			}
+		}
+	}
+	if (strict) {
+		// a march inland needs the landing it follows
+		for (const pid of order) {
+			for (const m of orders[pid]?.land ?? []) {
+				if (m.fromLanding && !ctx.inland.has(m) && !ctx.halted.has(m)) ctx.errors.push(`Marching on after landing: the force never lands at ${moku(m.fromLanding).name} (no landing there in your orders)`);
+			}
+		}
+	}
+	return ctx;
+}
+
+// A player's orders applied to the current board, ignoring everyone else's.
+// Used to validate orders and to preview where things will end up.
+export function previewOrders(state: GameState, pid: PlayerId, orders: KauwelaOrders): { state: GameState; errors: string[]; fleet: WaaId[] } {
+	const s = clone(state);
+	s.log = [];
+	const ctx = runKauwela(s, { [pid]: orders }, [pid], true);
+	return { state: s, errors: ctx.errors, fleet: [...ctx.fleet] };
+}
+
+export function submitKauwela(state: GameState, pid: PlayerId, orders: KauwelaOrders): Result<GameState> {
+	if (state.phase.name !== "kauwela") return { ok: false, error: "Not in Kauwela" };
+	const { errors } = previewOrders(state, pid, orders);
+	if (errors.length) return { ok: false, error: errors.join("\n") };
+	const next = clone(state);
+	if (next.phase.name !== "kauwela") throw new Error("unreachable");
+	next.phase.submitted[pid] = structuredClone(orders);
+	if (orders.standing) next.players[pid].standing = structuredClone(orders.standing); // remembered for later rounds
+	if (next.turnOrder.every((p) => p in (next.phase as { submitted: object }).submitted)) {
+		resolveKauwela(next);
+	}
+	return { ok: true, value: next };
+}
+
+export function pendingKauwelaPlayers(state: GameState): PlayerId[] {
+	if (state.phase.name !== "kauwela") return [];
+	const submitted = state.phase.submitted;
+	return state.turnOrder.filter((p) => !(p in submitted));
+}
+
+function resolveKauwela(state: GameState): void {
+	if (state.phase.name !== "kauwela") return;
+	log(state, `Kauwela, round ${state.round}: orders resolve`);
+	const frames: ReplayFrame[] = [];
+	runKauwela(state, state.phase.submitted, state.turnOrder, false, frames);
+	// once everything has played out: forces whose aliʻi fell, with no one to take over, may go over to the killer
+	const from = state.log.length;
+	leaderlessDefections(state, "Aftermath");
+	if (state.log.length > from) frames.push(snapshot(state, "Aftermath", from));
+	state.replay = { round: state.round, title: "Kauwela plays out", frames };
+	// consolidation closes the Kauwela; the Makahiki proper (mana, income, hiring) follows it
+	state.phase = { name: "makahiki", step: "consolidation", submitted: {} };
+	log(state, "Consolidation: the Kauwela's last moves");
+}
+
+// Take back submitted orders while others are still planning
+export function withdrawKauwela(state: GameState, pid: PlayerId): Result<GameState> {
+	if (state.phase.name !== "kauwela" || !(pid in state.phase.submitted)) return { ok: false, error: "No orders to withdraw" };
+	const next = clone(state);
+	if (next.phase.name === "kauwela") delete next.phase.submitted[pid];
+	return { ok: true, value: next };
+}

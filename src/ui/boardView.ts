@@ -1,0 +1,425 @@
+// Draws the board as SVG: background map, moku/sea polygons, ownership, units and waʻa,
+// plus optional overlays (planned routes, highlighted targets).
+// Pure view: takes a GameState and returns DOM; holds no game logic.
+
+import background from "../data/background.json";
+import { IMPASSABLE, REGIONS, REGION_BY_ID, moku as mokuRegion, type Region, type RegionId } from "../engine/board";
+import { UNIT_STATS, WAA_STATS, type UnitType, type WaaType } from "../engine/rules";
+import type { GameState, Player, Unit, Waa, WaaId } from "../engine/types";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// Where the background photo sits in board coordinates. Fitted to the island coastlines by
+// tools/align_background.py; re-run it if the photo or the polygons change.
+const IMG_X = background.x;
+const IMG_Y = background.y;
+const IMG_W = background.width;
+const IMG_H = background.height;
+
+// Island names, placed in open water clear of the sea zones (board coordinates).
+// Niʻihau and Kahoʻolawe are left out: each is a single moku already labelled with the same name.
+// Positions chosen by eye; edit freely.
+const ISLAND_LABELS: [string, number, number][] = [
+	["Kauaʻi", 217, 187],
+	["Oʻahu", 785, 178],
+	["Molokaʻi", 955, 279],
+	["Lānaʻi", 856, 468],
+	["Maui", 1290, 380],
+	["Hawaiʻi", 1480, 600],
+];
+
+const UNIT_ORDER: UnitType[] = ["alii", "lua", "koa", "maa", "ihe", "pikoi", "pololu"];
+const UNIT_ICON: Record<UnitType, string> = {
+	alii: "alii", lua: "lua", koa: "koa", maa: "maa", ihe: "ihe", pikoi: "pikoi", pololu: "pololu",
+};
+
+const ICON_W = 9;
+const ICON_H = 15;
+const WAA_W = 20;
+const WAA_H = 10;
+// the double-hulled waʻa peleleu is drawn a little bigger
+const PELELEU_W = 22;
+const PELELEU_H = 12.5;
+const TRAINING_W = 12;
+const TRAINING_H = 9;
+
+export function waaIcon(type: WaaType): string {
+	return type === "peleleu" ? "peleleu" : "waa";
+}
+
+export interface Route {
+	points: [number, number][];
+	colour: string;
+	dashed?: boolean;
+}
+
+// A piece sliding from one point to another during replay
+export interface Mover {
+	icon: string; // unit icon name, or "waa" / "peleleu"
+	colour: string;
+	from: [number, number];
+	to: [number, number];
+	count: number;
+}
+
+export function iconFor(type: UnitType): string {
+	return UNIT_ICON[type];
+}
+
+export interface BoardViewOptions {
+	onRegionClick?: (id: RegionId) => void;
+	onWaaClick?: (id: WaaId) => void;
+	selected?: RegionId | null;
+	selectedWaa?: WaaId | null;
+	targets?: Set<RegionId>; // regions to highlight as valid choices
+	routes?: Route[]; // planned moves to draw as arrows
+	planned?: Set<string>; // ids of units and waʻa drawn at a planned (not yet real) position
+	movers?: Mover[]; // pieces to animate (replay)
+	battles?: RegionId[]; // fighting this step (replay)
+	badges?: Map<RegionId, string>; // a numbered disc on a moku (a player's ranked list of moku)
+	moveMs?: number;
+	view?: ViewBox; // current zoom/pan; kept by the caller so it survives redraws
+}
+
+export interface ViewBox {
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+export function fullView(): ViewBox {
+	return { x: IMG_X, y: IMG_Y, w: IMG_W, h: IMG_H };
+}
+
+// Reference points used for drawing and for routes
+export function labelPoint(id: RegionId): [number, number] {
+	return REGION_BY_ID[id].label;
+}
+
+export function beachPoint(mokuId: RegionId, seaId: RegionId): [number, number] {
+	const b = mokuRegion(mokuId).beaches.find((x) => x.sea === seaId);
+	return b ? b.point : labelPoint(mokuId);
+}
+
+// Where a waʻa is drawn: on its beach, or in a row under its sea zone's label
+export function waaPoint(state: GameState, w: Waa): [number, number] {
+	if (w.position.state === "beached") return beachPoint(w.position.moku, w.position.sea);
+	const seaId = w.position.sea;
+	const atSea = Object.values(state.waa)
+		.filter((o) => o.position.state === "sea" && o.position.sea === seaId)
+		.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+	const i = atSea.findIndex((o) => o.id === w.id);
+	const [x, y] = labelPoint(seaId);
+	return [x + (i - (atSea.length - 1) / 2) * (WAA_W + 4), y + 10];
+}
+
+function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
+	const e = document.createElementNS(SVG_NS, tag);
+	for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+	return e;
+}
+
+export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGSVGElement {
+	const view = opts.view ?? fullView();
+	const svg = el("svg", {
+		viewBox: `${view.x} ${view.y} ${view.w} ${view.h}`,
+		class: "board",
+	});
+	enablePanZoom(svg, view);
+
+	// Icon masks: the unit PNGs are black glyphs on transparency; masking a coloured rect
+	// with them tints each unit in its owner's colour.
+	const defs = el("defs");
+	for (const icon of new Set(Object.values(UNIT_ICON)).add("waa").add("peleleu").add("training")) {
+		const mask = el("mask", { id: `icon-${icon}`, maskContentUnits: "objectBoundingBox", style: "mask-type:alpha" });
+		mask.appendChild(el("image", { href: `units/${icon}.png`, x: 0, y: 0, width: 1, height: 1, preserveAspectRatio: "xMidYMid meet" }));
+		defs.appendChild(mask);
+	}
+	svg.appendChild(defs);
+
+	svg.appendChild(el("image", { href: "map.jpg", x: IMG_X, y: IMG_Y, width: IMG_W, height: IMG_H, preserveAspectRatio: "none" }));
+
+	const playerById = new Map(state.players.map((p) => [p.id, p]));
+	const regionLayer = el("g", { class: "regions" });
+	const labelLayer = el("g", { class: "labels" });
+	for (const r of REGIONS) {
+		regionLayer.appendChild(regionShape(r, state, playerById, opts));
+		labelLayer.appendChild(regionLabel(r));
+	}
+	// Draw highlighted and selected outlines last so neighbouring regions don't cover them
+	for (const p of regionLayer.querySelectorAll(".target")) regionLayer.appendChild(p);
+	const sel = regionLayer.querySelector(".selected");
+	if (sel) regionLayer.appendChild(sel);
+	svg.appendChild(regionLayer);
+	const cliffs = el("g", { class: "impassable" });
+	for (const b of IMPASSABLE) {
+		const d = b.points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
+		cliffs.appendChild(el("path", { d, class: "cliff" }));
+		const p = el("path", { d, class: "cliff-hit" });
+		const t = el("title");
+		t.textContent = `Impassable: ${REGION_BY_ID[b.between[0]].name} and ${REGION_BY_ID[b.between[1]].name} can't be crossed between by land`;
+		p.appendChild(t);
+		cliffs.appendChild(p);
+	}
+	svg.appendChild(cliffs);
+	svg.appendChild(labelLayer);
+	const islandLayer = el("g", { class: "island-labels" });
+	for (const [name, x, y] of ISLAND_LABELS) {
+		const t = el("text", { x, y, class: "island" });
+		t.textContent = name;
+		islandLayer.appendChild(t);
+	}
+	svg.appendChild(islandLayer);
+	svg.appendChild(trainingGroundLayer(state, opts));
+	svg.appendChild(unitLayer(state, playerById, opts));
+	svg.appendChild(waaLayer(state, playerById, opts));
+	if (opts.routes?.length) svg.appendChild(routeLayer(opts.routes));
+	if (opts.battles?.length) {
+		const layer = el("g", { class: "battles" });
+		for (const id of opts.battles) {
+			const [x, y] = labelPoint(id);
+			layer.appendChild(el("circle", { cx: x, cy: y, r: 22, class: "battle-ring" }));
+			const t = el("text", { x, y: y + 7, class: "battle-mark" });
+			t.textContent = "⚔";
+			layer.appendChild(t);
+		}
+		svg.appendChild(layer);
+	}
+	if (opts.badges?.size) {
+		const layer = el("g", { class: "badges" });
+		for (const [id, text] of opts.badges) {
+			const [x, y] = labelPoint(id);
+			layer.appendChild(el("circle", { cx: x, cy: y + 4, r: 11, class: "badge-disc" }));
+			const t = el("text", { x, y: y + 8.5, class: "badge-text" });
+			t.textContent = text;
+			layer.appendChild(t);
+		}
+		svg.appendChild(layer);
+	}
+	if (opts.movers?.length) {
+		const layer = el("g", { class: "movers" });
+		for (const m of opts.movers) {
+			const isWaa = m.icon === "waa" || m.icon === "peleleu";
+			const w = m.icon === "peleleu" ? PELELEU_W : isWaa ? WAA_W : ICON_W;
+			const h = m.icon === "peleleu" ? PELELEU_H : isWaa ? WAA_H : ICON_H;
+			const icon = unitIcon(m.icon, m.colour, m.from[0] - w / 2, m.from[1] - h / 2, w, h, m.count, "");
+			layer.appendChild(icon);
+			const dx = m.to[0] - m.from[0];
+			const dy = m.to[1] - m.from[1];
+			// Started once the element is in the document (see startMovers)
+			icon.dataset.dx = String(dx);
+			icon.dataset.dy = String(dy);
+		}
+		svg.appendChild(layer);
+	}
+	return svg;
+}
+
+function regionShape(r: Region, state: GameState, players: Map<number, Player>, opts: BoardViewOptions): SVGPathElement {
+	const path = el("path", { d: r.path, class: `region ${r.kind}`, "data-id": r.id });
+	if (r.kind === "moku") {
+		const owner = state.owner[r.id];
+		const colour = owner === null || owner === undefined ? null : players.get(owner)?.colour;
+		path.style.fill = colour ?? "transparent";
+		path.classList.toggle("owned", colour !== null);
+	}
+	if (opts.targets?.has(r.id)) path.classList.add("target");
+	if (opts.selected === r.id) path.classList.add("selected");
+	const title = el("title");
+	title.textContent = r.name;
+	path.appendChild(title);
+	if (opts.onRegionClick) path.addEventListener("click", () => opts.onRegionClick!(r.id));
+	return path;
+}
+
+// Lua training grounds: the training-ground sprite in the owner's colour, just left of the
+// moku's name (which sits above its unit stack)
+function trainingGroundLayer(state: GameState, opts: BoardViewOptions): SVGGElement {
+	const layer = el("g", { class: "training-grounds" });
+	for (const p of state.players) {
+		if (!p.trainingGround || p.eliminated) continue;
+		const [lx, ly] = labelPoint(p.trainingGround);
+		const name = mokuRegion(p.trainingGround).name.replace(/, .*/, "");
+		const x = lx - name.length * 1.9 - TRAINING_W - 3;
+		const y = ly - ICON_H - TRAINING_H + 0.5;
+		const g = unitIcon("training", p.colour, x, y, TRAINING_W, TRAINING_H, 0, `${p.name}'s lua training ground (+1 lua each Makahiki)`);
+		g.classList.add("training-ground");
+		if (opts.planned?.has(`tg:${p.id}`)) g.classList.add("planned");
+		layer.appendChild(g);
+	}
+	return layer;
+}
+
+function regionLabel(r: Region): SVGTextElement {
+	const t = el("text", {
+		x: r.label[0],
+		y: r.kind === "moku" ? r.label[1] - ICON_H : r.label[1],
+		class: `label ${r.kind}`,
+	});
+	t.textContent = r.kind === "sea" && !("channel" in r && r.channel) ? r.name : r.name.replace(/, .*/, "");
+	return t;
+}
+
+// One icon per unit type per owner in each moku, with a count when more than one
+function unitLayer(state: GameState, players: Map<number, Player>, opts: BoardViewOptions): SVGGElement {
+	const layer = el("g", { class: "units" });
+	const byMoku = new Map<RegionId, Unit[]>();
+	for (const u of Object.values(state.units)) {
+		if (u.location.at !== "moku") continue;
+		const list = byMoku.get(u.location.moku) ?? [];
+		list.push(u);
+		byMoku.set(u.location.moku, list);
+	}
+	for (const [mokuId, units] of byMoku) {
+		const r = REGION_BY_ID[mokuId];
+		// Units already here first, then units planned to arrive (drawn faded)
+		const groups = new Map<string, Unit[]>();
+		for (const u of units) {
+			const key = `${opts.planned?.has(u.id) ? 1 : 0}:${u.owner}:${u.type}`;
+			groups.set(key, [...(groups.get(key) ?? []), u]);
+		}
+		const keys = [...groups.keys()].sort((a, b) => {
+			const [pa, oa, ta] = a.split(":");
+			const [pb, ob, tb] = b.split(":");
+			return Number(pa) - Number(pb) || Number(oa) - Number(ob) || UNIT_ORDER.indexOf(ta as UnitType) - UNIT_ORDER.indexOf(tb as UnitType);
+		});
+		const perRow = 4;
+		const rows = Math.ceil(keys.length / perRow);
+		const stack = el("g", { class: "stack" });
+		keys.forEach((key, i) => {
+			const group = groups.get(key)!;
+			const { owner, type } = group[0];
+			const row = Math.floor(i / perRow);
+			const inRow = Math.min(perRow, keys.length - row * perRow);
+			const col = i % perRow;
+			const x = r.label[0] - (inRow * (ICON_W + 3)) / 2 + col * (ICON_W + 3);
+			const y = r.label[1] - (rows * (ICON_H + 2)) / 2 + row * (ICON_H + 2) + 4;
+			const planned = key.startsWith("1:");
+			const icon = unitIcon(UNIT_ICON[type], players.get(owner)!.colour, x, y, ICON_W, ICON_H, group.length, `${UNIT_STATS[type].name} ×${group.length} (${players.get(owner)!.name})${planned ? " — planned to arrive" : ""}`);
+			if (planned) icon.classList.add("planned");
+			stack.appendChild(icon);
+		});
+		// Clicking a stack is the same as clicking its moku
+		if (opts.onRegionClick) stack.addEventListener("click", () => opts.onRegionClick!(mokuId));
+		layer.appendChild(stack);
+	}
+	return layer;
+}
+
+function waaLayer(state: GameState, players: Map<number, Player>, opts: BoardViewOptions): SVGGElement {
+	const layer = el("g", { class: "waa" });
+	for (const w of Object.values(state.waa)) {
+		const [x, y] = waaPoint(state, w);
+		const cargo = Object.values(state.units).filter((u) => u.location.at === "waa" && u.location.waa === w.id).length;
+		const p = players.get(w.owner)!;
+		const tip = `${w.name} (${p.name}) · ${cargo}/${WAA_STATS[w.type].capacity} aboard${opts.planned?.has(w.id) ? " — planned position" : ""}`;
+		const [iw, ih] = w.type === "peleleu" ? [PELELEU_W, PELELEU_H] : [WAA_W, WAA_H];
+		const g = unitIcon(waaIcon(w.type), p.colour, x - iw / 2, y - ih / 2, iw, ih, cargo, tip, true);
+		if (opts.selectedWaa === w.id) g.classList.add("selected");
+		if (opts.planned?.has(w.id)) g.classList.add("planned");
+		if (opts.onWaaClick) {
+			g.classList.add("clickable");
+			g.addEventListener("click", (e) => {
+				e.stopPropagation();
+				opts.onWaaClick!(w.id);
+			});
+		}
+		layer.appendChild(g);
+	}
+	return layer;
+}
+
+function routeLayer(routes: Route[]): SVGGElement {
+	const layer = el("g", { class: "routes" });
+	// One arrowhead marker per colour (context-stroke isn't supported everywhere)
+	const colours = [...new Set(routes.map((r) => r.colour))];
+	for (const c of colours) {
+		const marker = el("marker", { id: `arrow-${c.replace("#", "")}`, viewBox: "0 0 10 10", refX: 6, refY: 5, markerWidth: 9, markerHeight: 9, markerUnits: "userSpaceOnUse", orient: "auto" });
+		marker.appendChild(el("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: c }));
+		layer.appendChild(marker);
+	}
+	for (const r of routes) {
+		if (r.points.length < 2) continue;
+		const d = r.points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
+		layer.appendChild(el("path", { d, class: "route-shadow" }));
+		const path = el("path", { d, class: "route", stroke: r.colour, "marker-end": `url(#arrow-${r.colour.replace("#", "")})` });
+		if (r.dashed) path.setAttribute("stroke-dasharray", "4 3");
+		layer.appendChild(path);
+	}
+	return layer;
+}
+
+function unitIcon(icon: string, colour: string, x: number, y: number, w: number, h: number, count: number, tip: string, alwaysCount = false): SVGGElement {
+	const g = el("g", { class: "unit" });
+	g.appendChild(el("rect", { x: x - 0.8, y: y - 0.8, width: w + 1.6, height: h + 1.6, rx: 1.5, class: "unit-bg" }));
+	g.appendChild(el("rect", { x, y, width: w, height: h, fill: colour, mask: `url(#icon-${icon})` }));
+	if (count > 1 || (alwaysCount && count > 0)) {
+		const t = el("text", { x: x + w + 0.5, y: y + h, class: "count" });
+		t.textContent = String(count);
+		g.appendChild(t);
+	}
+	const title = el("title");
+	title.textContent = tip;
+	g.appendChild(title);
+	return g;
+}
+
+// Slide replay movers to their destinations; call after the board is in the document
+export function startMovers(svg: Element, ms: number): void {
+	for (const icon of svg.querySelectorAll<SVGGElement>(".movers .unit")) {
+		const dx = Number(icon.dataset.dx);
+		const dy = Number(icon.dataset.dy);
+		icon.animate([{ transform: "translate(0px, 0px)" }, { transform: `translate(${dx}px, ${dy}px)` }], {
+			duration: ms,
+			easing: "ease-in-out",
+			fill: "forwards",
+		});
+	}
+}
+
+// Mouse wheel zooms around the cursor; dragging pans. Mutates `view` in place.
+function enablePanZoom(svg: SVGSVGElement, view: ViewBox): void {
+	const apply = () => svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+	const toBoard = (clientX: number, clientY: number) => {
+		const pt = svg.createSVGPoint();
+		pt.x = clientX;
+		pt.y = clientY;
+		return pt.matrixTransform(svg.getScreenCTM()!.inverse());
+	};
+	svg.addEventListener("wheel", (e) => {
+		e.preventDefault();
+		const before = toBoard(e.clientX, e.clientY);
+		const factor = Math.exp(e.deltaY * 0.0015);
+		const full = fullView();
+		const w = Math.min(full.w, Math.max(full.w / 12, view.w * factor));
+		const k = w / view.w;
+		view.x = before.x - (before.x - view.x) * k;
+		view.y = before.y - (before.y - view.y) * k;
+		view.w = w;
+		view.h = view.h * k;
+		apply();
+	}, { passive: false });
+
+	let drag: { x: number; y: number; moved: boolean } | null = null;
+	svg.addEventListener("pointerdown", (e) => {
+		drag = { x: e.clientX, y: e.clientY, moved: false };
+	});
+	svg.addEventListener("pointermove", (e) => {
+		if (!drag || (e.buttons & 1) === 0) return;
+		const a = toBoard(drag.x, drag.y);
+		const b = toBoard(e.clientX, e.clientY);
+		if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3) drag.moved = true;
+		if (!drag.moved) return;
+		view.x -= b.x - a.x;
+		view.y -= b.y - a.y;
+		drag.x = e.clientX;
+		drag.y = e.clientY;
+		apply();
+	});
+	// Swallow the click that ends a drag so it doesn't select a region
+	svg.addEventListener("click", (e) => {
+		if (drag?.moved) e.stopPropagation();
+		drag = null;
+	}, true);
+}

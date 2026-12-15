@@ -1,0 +1,2314 @@
+// Hot-seat test client: every player plans in turn on one screen.
+// The online version (Milestone 5) will reuse these pieces with one player per browser.
+
+import { hasBeach, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
+import {
+	aliiMoveCount, emptyOrders, inlandLimit, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
+	waaActionLimit, withdrawKauwela,
+} from "./engine/kauwela";
+import {
+	applyHiringOrder, canHire, costOf, emptyHiring, grantFor, hireCost, pendingConsolidationPlayers, pendingHiringPlayers, placementCap,
+	placementPool, previewConsolidation, promotionFor, submitConsolidation, submitHiring, validateHiring, withdrawConsolidation, withdrawHiring,
+} from "./engine/makahiki";
+import { describeCandidate } from "./engine/mana";
+import { ALII_ESCORT, HIREABLE_UNITS, PLAYER_COLOURS, SETUP_EXTRA_UNITS, SETUP_MAX_EXTRA_PER_MOKU, UNIT_STATS, WAA_STATS, type UnitType, type WaaType } from "./engine/rules";
+import { DEFAULT_STANDING } from "./engine/battles";
+import { DEFAULT_COMBAT_ORDERS, estimateLand, type Estimate } from "./engine/combat";
+import {
+	draftMinimum, draftShare, newGame, pendingDraftPlayers, pendingSetupPlayers, submitDraft, submitSetup, validateDraft, validateSetupOrder,
+	withdrawDraft, withdrawSetup,
+} from "./engine/setup";
+import { addUnit, addWaa, aliiOf, clone, mokuOwnedBy, upgradeState, unitsInMoku, unitsOnWaa } from "./engine/state";
+import type { BattleReport, DuelChallenge, GameOptions, GameState, HiringOrder, InvadedResponse, KauwelaOrders, LandMove, NavalStance, PlayerId, ReplayFrame, SetupOrder, StandingOrders, Unit, UnitId, WaaAction, WaaId } from "./engine/types";
+import { BattleBox, regionBox } from "./ui/battleView";
+import { beachPoint, fullView, iconFor, labelPoint, renderBoard, startMovers, waaIcon, waaPoint, type Mover, type Route, type ViewBox } from "./ui/boardView";
+import "./style.css";
+
+const params = new URLSearchParams(location.search);
+let seed = Number(params.get("seed") ?? Date.now() % 1_000_000);
+const playerCount = Number(params.get("players") ?? 4);
+const NAMES = ["Kalani", "Pat", "Dennis", "Adam", "Solomon", "Rich", "Shawn"];
+// Each default player's usual colour: green, blue, orange, purple, red, gold, teal
+const DEFAULT_COLOURS = ["#3aa35b", "#2f7fd8", "#e07b2c", "#8e4fc9", "#d94c3d", "#e0b52c", "#2bb3b1"];
+
+const UNIT_ORDER: UnitType[] = ["alii", "lua", "koa", "maa", "ihe", "pikoi", "pololu"];
+
+// Replay timing in ms, per speed
+// (hold is the pause on a frame; each extra log line, e.g. a battle's rounds, adds perLine, up to 6 lines)
+const SPEEDS = { slow: { move: 1400, hold: 2200, perLine: 450 }, normal: { move: 900, hold: 1300, perLine: 300 }, fast: { move: 450, hold: 600, perLine: 150 } };
+type Speed = keyof typeof SPEEDS;
+// "moves": each waʻa action and land move in turn; "steps": everything in a step at once
+type ReplayMode = "moves" | "steps";
+// time per battle phase in the battle box
+const PHASE_MS: Record<Speed, number> = { slow: 2400, normal: 1500, fast: 750 };
+const BATTLE_BOX_W = 470; // keep in step with #battle in style.css
+
+// ---------- state ----------
+
+// A player's starting units as they're being placed (the aliʻi comes with its escort and waʻa)
+interface SetupDraft {
+	placements: SetupOrder["placements"];
+	aliiMoku?: RegionId;
+	aliiBeach?: RegionId;
+}
+
+// The new-game screen's choices
+interface NewGameSettings {
+	names: string[];
+	colours: string[];
+	options: GameOptions;
+	seed: number | null; // null: a random seed
+}
+
+const COLOUR_NAMES: Record<string, string> = {
+	"#d94c3d": "Red", "#2f7fd8": "Blue", "#e0b52c": "Gold", "#3aa35b": "Green", "#8e4fc9": "Purple", "#e07b2c": "Orange", "#2bb3b1": "Teal",
+};
+
+// Links with ?players=N (and optionally &seed, &deal=ranked, &place=players) start a game
+// straight away, as before: random deal and random placement unless asked otherwise.
+// Without them, the new-game screen opens.
+const quickStart = params.has("players");
+let ngForm = {
+	count: playerCount,
+	names: NAMES.slice(),
+	colours: DEFAULT_COLOURS.slice(),
+	deal: "random" as GameOptions["deal"],
+	placement: "players" as GameOptions["placement"],
+	privacy: true,
+	seed: "",
+	error: "",
+};
+let newGameOpen = !quickStart;
+
+let game: GameState = startGame(quickStart
+	? {
+		names: NAMES.slice(0, playerCount),
+		colours: DEFAULT_COLOURS.slice(0, playerCount),
+		options: { deal: params.get("deal") === "ranked" ? "ranked" : "random", placement: params.get("place") === "players" ? "players" : "random", hotseatPrivacy: params.get("private") === "1" },
+		seed,
+	}
+	: { names: NAMES.slice(0, 4), colours: DEFAULT_COLOURS.slice(0, 4), options: { deal: "ranked", placement: "players", hotseatPrivacy: false }, seed }); // an empty board behind the new-game screen
+let planner: PlayerId | null = null; // whose orders are being entered
+let kDrafts: Record<PlayerId, KauwelaOrders> = {}; // Kauwela orders being entered (kept after submitting, for withdrawing)
+let cDrafts: Record<PlayerId, KauwelaOrders> = {}; // Makahiki consolidation orders
+let hDrafts: Record<PlayerId, HiringOrder> = {}; // Makahiki hiring and placement
+let dDrafts: Record<PlayerId, RegionId[]> = {}; // ranked lists of moku (ranked deal)
+let sDrafts: Record<PlayerId, SetupDraft> = {}; // starting units being placed
+let handover: PlayerId | null = null; // hot-seat privacy: waiting for this player to take the computer
+let selectedMoku: RegionId | null = null;
+let selectedWaa: WaaId | null = null;
+let picks: Partial<Record<UnitType, number>> = {};
+let mode:
+	| { kind: "idle" }
+	| { kind: "path"; units: UnitId[]; from: RegionId; path: RegionId[]; limit: number; fromLanding?: boolean }
+	| { kind: "waaTarget"; waa: WaaId; op: "move" | "beach" | "embark" | "land" }
+	| { kind: "waaUnits"; waa: WaaId; op: "embark" | "land"; moku: RegionId }
+	| { kind: "place"; what: "unit"; type: UnitType }
+	| { kind: "place"; what: "waa"; type: WaaType; moku?: RegionId } // moku: chosen, now choosing its beach
+	| { kind: "place"; what: "ground" }
+	| { kind: "place"; what: "setup"; type: UnitType } // a starting unit
+	| { kind: "place"; what: "alii"; moku?: RegionId } = { kind: "idle" }; // moku: chosen, now choosing its waʻa's beach
+let confirming = false; // review-and-submit dialog open
+let standingOpen = false; // standing orders section expanded
+let alertBox: string | null = null;
+let playback: {
+	all: ReplayFrame[];
+	frames: ReplayFrame[];
+	i: number;
+	moveI: number; // the move you were on before switching to whole steps
+	playing: boolean;
+	speed: Speed;
+	timer: number | null;
+	token: number; // bumped to cancel an animation in progress
+	battle: BattleBox | null; // the battle being shown
+	zoomed: boolean; // zoomed in on a battle
+	during: GameState | null; // the board shown while battles play (before their outcome)
+} | null = null;
+let showBattles = true; // play battles out in the battle box
+let replayMode: ReplayMode = "moves"; // kept between replays
+const view = fullView();
+
+function startGame(settings: NewGameSettings): GameState {
+	seed = settings.seed ?? Math.floor(Math.random() * 1_000_000);
+	const s = newGame(settings.names, seed, settings.options);
+	s.players.forEach((p, i) => (p.colour = settings.colours[i]));
+	return s;
+}
+
+const inDraft = () => game.phase.name === "draft";
+const inSetup = () => game.phase.name === "setup";
+// On one screen, keep each player's orders from the others: a hand-over screen between
+// players, and another player's tab only behind it
+const privacyOn = () => !!game.options?.hotseatPrivacy && game.phase.name !== "over";
+
+// Hand the computer to the next player still to submit
+function nextPlanner(): void {
+	planner = pending()[0] ?? null;
+	handover = privacyOn() ? planner : null;
+}
+let rewatching: PlayerId | null = null; // a player watching the last replay again, mid-planning
+
+// ---------- saving ----------
+// The game is saved in the browser after every change, so a reload or a closed tab
+// loses nothing; it can also be saved to a file and loaded on another computer.
+// Quick-start links (testing) never save, so they can't overwrite a real game.
+
+const SAVE_KEY = "alii-ai-moku:save";
+
+interface SaveFile {
+	app: "alii-ai-moku";
+	version: 1;
+	savedAt: string; // ISO date and time
+	seed: number;
+	game: GameState;
+	drafts?: {
+		kauwela?: Record<PlayerId, KauwelaOrders>;
+		consolidation?: Record<PlayerId, KauwelaOrders>;
+		hiring?: Record<PlayerId, HiringOrder>;
+		ranking?: Record<PlayerId, RegionId[]>;
+		setup?: Record<PlayerId, SetupDraft>;
+	};
+}
+
+let realGame = false; // a game worth saving (not the empty board behind the first new-game screen, nor a quick start)
+let notice: string | null = null; // a one-time message at the top of the panel
+let saveTimer: number | null = null;
+let saveWarned = false;
+
+function saveData(): SaveFile {
+	return {
+		app: "alii-ai-moku",
+		version: 1,
+		savedAt: new Date().toISOString(),
+		seed,
+		game,
+		drafts: { kauwela: kDrafts, consolidation: cDrafts, hiring: hDrafts, ranking: dDrafts, setup: sDrafts },
+	};
+}
+
+function writeAutosave(): void {
+	saveTimer = null;
+	if (!realGame) return;
+	const data = saveData();
+	try {
+		localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+	} catch {
+		// most likely out of space: the replay is the bulky part, and can be dropped
+		try {
+			localStorage.setItem(SAVE_KEY, JSON.stringify({ ...data, game: { ...data.game, replay: undefined } }));
+		} catch {
+			if (!saveWarned) notice = "This browser couldn't save the game automatically. Use \"save to file\" to keep it.";
+			saveWarned = true;
+		}
+	}
+}
+
+// Save shortly after a change (several changes in quick succession make one save)
+function scheduleAutosave(): void {
+	if (!realGame || saveTimer !== null) return;
+	saveTimer = window.setTimeout(writeAutosave, 400);
+}
+
+// A saved game read from the browser or a file, checked enough to be safe to load
+function parseSave(text: string): SaveFile | string {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		return "That file isn't an Aliʻi Ai Moku saved game (it couldn't be read).";
+	}
+	const d = data as Partial<SaveFile> & Partial<GameState>;
+	// a bare game state (from the test tools) is accepted too
+	const save: Partial<SaveFile> = d.app === "alii-ai-moku" ? d : { app: "alii-ai-moku", version: 1, savedAt: "", seed, game: d as GameState };
+	const g = save.game as Partial<GameState> | undefined;
+	if (!g || g.schemaVersion !== 1 || !Array.isArray(g.players) || !g.phase || typeof g.owner !== "object" || typeof g.units !== "object") {
+		return "That file isn't an Aliʻi Ai Moku saved game.";
+	}
+	return save as SaveFile;
+}
+
+function applySave(save: SaveFile): void {
+	endPlayback();
+	game = upgradeState(save.game);
+	seed = typeof save.seed === "number" ? save.seed : seed;
+	kDrafts = save.drafts?.kauwela ?? {};
+	cDrafts = save.drafts?.consolidation ?? {};
+	hDrafts = save.drafts?.hiring ?? {};
+	dDrafts = save.drafts?.ranking ?? {};
+	sDrafts = save.drafts?.setup ?? {};
+	realGame = true;
+	newGameOpen = false;
+	confirming = false;
+	resetSelection();
+	nextPlanner();
+}
+
+function describeSave(save: SaveFile): string {
+	const g = save.game;
+	const when = save.savedAt ? new Date(save.savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+	const stage = g.phase.name === "draft" || g.phase.name === "setup" ? "setup" : g.phase.name === "over" ? "finished" : `round ${g.round}`;
+	return `${g.players.map((p) => p.name).join(", ")}: ${stage}${when ? `, saved ${when}` : ""}`;
+}
+
+function saveToFile(): void {
+	const data = saveData();
+	const stage = game.phase.name === "draft" || game.phase.name === "setup" ? "setup" : game.phase.name === "over" ? "finished" : `round-${game.round}`;
+	const day = new Date().toISOString().slice(0, 10);
+	const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+	const a = document.createElement("a");
+	a.href = URL.createObjectURL(blob);
+	a.download = `alii-ai-moku-${stage}-${day}.json`;
+	document.body.appendChild(a);
+	a.click();
+	a.remove();
+	window.setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+	notice = `Saved to ${a.download} (in your downloads).`;
+}
+
+function loadFromFile(): void {
+	const input = document.createElement("input");
+	input.type = "file";
+	input.accept = ".json,application/json";
+	input.addEventListener("change", async () => {
+		const file = input.files?.[0];
+		if (!file) return;
+		const save = parseSave(await file.text());
+		if (typeof save === "string") {
+			if (newGameOpen) ngForm.error = save;
+			else alertBox = save;
+		} else {
+			applySave(save);
+			notice = `Loaded ${file.name}: ${describeSave(save)}.`;
+		}
+		draw();
+	});
+	input.click();
+}
+const inKauwela = () => game.phase.name === "kauwela";
+const inConsolidation = () => game.phase.name === "makahiki" && game.phase.step === "consolidation";
+const inHiring = () => game.phase.name === "makahiki" && game.phase.step === "hiring";
+const phaseKey = (s: GameState) => (s.phase.name === "makahiki" ? `makahiki-${s.phase.step}` : s.phase.name);
+
+// in turn order, so hand-overs follow the tabs
+const byTurn = (ids: PlayerId[]) => game.turnOrder.filter((p) => ids.includes(p));
+
+function pending(): PlayerId[] {
+	if (inDraft()) return byTurn(pendingDraftPlayers(game));
+	if (inSetup()) return byTurn(pendingSetupPlayers(game));
+	if (inKauwela()) return byTurn(pendingKauwelaPlayers(game));
+	if (inConsolidation()) return byTurn(pendingConsolidationPlayers(game));
+	if (inHiring()) return byTurn(pendingHiringPlayers(game));
+	return [];
+}
+
+// The hiring and placement being entered
+function hDraft(): HiringOrder {
+	if (planner === null) return emptyHiring();
+	return (hDrafts[planner] ??= emptyHiring());
+}
+
+function isSubmitted(pid: PlayerId): boolean {
+	return !pending().includes(pid);
+}
+
+// The orders being entered for the current phase (Kauwela, or Makahiki consolidation)
+function draft(): KauwelaOrders {
+	if (planner === null) return emptyOrders();
+	const drafts = inKauwela() ? kDrafts : cDrafts;
+	if (!drafts[planner]) {
+		drafts[planner] = emptyOrders();
+		if (inKauwela()) drafts[planner].standing = structuredClone(game.players[planner].standing ?? DEFAULT_STANDING);
+	}
+	return drafts[planner];
+}
+
+function standing(): StandingOrders {
+	return draft().standing ?? DEFAULT_STANDING;
+}
+
+// ---------- battle estimates ----------
+
+const estimateCache = new Map<string, Estimate>();
+
+// Chance a planned attack takes the moku, from the forces there now. The enemy's standing
+// orders aren't known, so they are assumed to be the defaults (free attack on landings).
+function estimateAttack(attackers: Unit[], target: RegionId, landing: boolean): { est: Estimate; defenders: Unit[] } | null {
+	if (planner === null) return null;
+	const defenders = unitsInMoku(game, target).filter((u) => u.owner !== planner);
+	if (!defenders.length || !attackers.length) return null;
+	const key = `${attackers.map((u) => u.id).join()}|${defenders.map((u) => u.id).join()}|${landing}|${JSON.stringify(standing())}`;
+	let est = estimateCache.get(key);
+	if (!est) {
+		const s = standing();
+		const mine = { casualtyOrder: s.casualtyOrder };
+		est = estimateLand(
+			{ units: attackers.map((u) => ({ id: u.id, type: u.type })), orders: mine },
+			{ units: defenders.map((u) => ({ id: u.id, type: u.type })), orders: DEFAULT_COMBAT_ORDERS },
+			{ defenderFreeRound: landing },
+		);
+		estimateCache.set(key, est);
+	}
+	return { est, defenders };
+}
+
+function estimateText(attackers: Unit[], target: RegionId, landing: boolean): string {
+	const r = estimateAttack(attackers, target, landing);
+	if (!r) return "";
+	const pct = Math.round(r.est.attackerWins * 100);
+	const cls = pct >= 70 ? "good" : pct >= 40 ? "even" : "bad";
+	const them = esc(game.players[r.defenders[0].owner].name);
+	return `<div class="estimate ${cls}">⚔ vs ${tally(r.defenders)} (${them}): <b>${pct}% to take it</b>
+		<span class="hint">Losses (average): you ${r.est.attackerLosses.toFixed(1)}, ${them} ${r.est.defenderLosses.toFixed(1)}${landing ? "; assumes they take the free attack" : ""}</span></div>`;
+}
+
+// The current player's orders played out on a copy of the board
+function preview(orders: KauwelaOrders): { state: GameState; errors: string[]; fleet?: WaaId[] } {
+	if (planner === null) return { state: game, errors: [] };
+	return inKauwela() ? previewOrders(game, planner, orders) : previewConsolidation(game, planner, orders);
+}
+
+function resetSelection(): void {
+	selectedMoku = null;
+	selectedWaa = null;
+	picks = {};
+	mode = { kind: "idle" };
+}
+
+// ---------- derived views of the plan ----------
+
+// The board after this player's waʻa orders only
+function navalPreview(): GameState {
+	if (planner === null) return game;
+	return preview({ waa: draft().waa, land: [] }).state;
+}
+
+function planErrors(): string[] {
+	if (planner === null || !(inKauwela() || inConsolidation())) return [];
+	return preview(draft()).errors;
+}
+
+// Units that can still be given a land move from a moku
+function landMovable(mokuId: RegionId): Unit[] {
+	if (planner === null) return [];
+	const busy = new Set<UnitId>();
+	const d = draft();
+	d.land.forEach((m) => m.units.forEach((id) => busy.add(id)));
+	// units planned to go aboard (or ashore from) a waʻa can't also march
+	for (const actions of Object.values(d.waa)) for (const a of actions) if (a.type === "embark" || a.type === "land") a.units.forEach((id) => busy.add(id));
+	return unitsInMoku(game, mokuId).filter((u) => u.owner === planner && !busy.has(u.id));
+}
+
+// Units a waʻa could take aboard from a moku, or put ashore, at the end of its current plan
+function waaUnitPool(waaId: WaaId, op: "embark" | "land", mokuId: RegionId): Unit[] {
+	const after = navalPreview();
+	if (op === "land") return unitsOnWaa(after, waaId);
+	// units may march first and then go aboard: use the board with the land moves played out
+	const full = preview(draft()).state;
+	return unitsInMoku(full, mokuId).filter((u) => u.owner === planner);
+}
+
+function pickedUnits(pool: Unit[]): UnitId[] {
+	const out: UnitId[] = [];
+	for (const t of UNIT_ORDER) {
+		const n = picks[t] ?? 0;
+		out.push(...pool.filter((u) => u.type === t).slice(0, n).map((u) => u.id));
+	}
+	return out;
+}
+
+const waaMovesPlanned = (waaId: WaaId) => (draft().waa[waaId] ?? []).filter((a) => a.type === "move").length;
+const waaActionsPlanned = (waaId: WaaId) => {
+	const w = game.waa[waaId];
+	return w ? waaSteps(w.position, draft().waa[waaId] ?? []).actionCount : 0;
+};
+
+// While planning, the map shows this player's plan played out: units and waʻa at their
+// planned positions (drawn faded), with moku ownership left as it really is.
+function planView(): { state: GameState; planned: Set<string> } {
+	if (planner === null || handover !== null) return { state: game, planned: new Set() };
+	if (inDraft()) return { state: game, planned: new Set() };
+	if (inSetup()) return setupPreview();
+	if (inHiring()) {
+		// new units and waʻa where they're to be placed (faded)
+		const after = clone(game);
+		applyHiringOrder(after, planner, hDraft());
+		const planned = new Set<string>([...Object.keys(after.units), ...Object.keys(after.waa)].filter((id) => !(id in game.units) && !(id in game.waa)));
+		if (hDraft().trainingGround) planned.add(`tg:${planner}`);
+		return { state: after, planned };
+	}
+	if (!inKauwela() && !inConsolidation()) return { state: game, planned: new Set() };
+	const after = preview(draft()).state;
+	after.owner = game.owner;
+	const planned = new Set<string>();
+	for (const u of Object.values(after.units)) {
+		if (JSON.stringify(u.location) !== JSON.stringify(game.units[u.id]?.location)) planned.add(u.id);
+	}
+	for (const w of Object.values(after.waa)) {
+		if (JSON.stringify(w.position) !== JSON.stringify(game.waa[w.id]?.position)) planned.add(w.id);
+	}
+	return { state: after, planned };
+}
+
+// Units picked in the selected moku, ready to move by clicking a neighbour
+function pickedHere(): UnitId[] {
+	if (mode.kind !== "idle" || !selectedMoku || selectedWaa) return [];
+	return pickedUnits(landMovable(selectedMoku));
+}
+
+function targetsForMode(): Set<RegionId> {
+	const t = new Set<RegionId>();
+	if (mode.kind === "place") {
+		if (planner === null) return t;
+		const owned = mokuOwnedBy(game, planner);
+		if (mode.what === "setup") {
+			for (const m of owned) if (sDraft().placements.filter((x) => x.moku === m).length < SETUP_MAX_EXTRA_PER_MOKU) t.add(m);
+			return t;
+		}
+		if (mode.what === "alii") {
+			if (mode.moku) for (const b of moku(mode.moku).beaches) t.add(b.sea);
+			for (const m of owned) if (m !== mode.moku) t.add(m);
+			return t;
+		}
+		if (mode.what === "unit") {
+			const cap = placementCap(game, planner, placementPool(game, planner, hDraft().hire).units.length);
+			for (const m of owned) if (hDraft().units.filter((x) => x.moku === m).length < cap) t.add(m);
+		} else if (mode.what === "waa") {
+			// step 2: the sea zones of the chosen moku's beaches (or another coastal moku, to change your mind)
+			if (mode.moku) for (const b of moku(mode.moku).beaches) t.add(b.sea);
+			for (const m of owned) if (moku(m).beaches.length && m !== mode.moku) t.add(m);
+		} else for (const m of owned) t.add(m);
+		return t;
+	}
+	if (mode.kind === "path" || pickedHere().length) {
+		const last = mode.kind === "path" ? (mode.path.length ? mode.path[mode.path.length - 1] : mode.from) : selectedMoku!;
+		for (const n of landNeighbours(last)) {
+			// consolidation can't enter moku occupied by another player
+			if (inConsolidation() && unitsInMoku(game, n).some((u) => u.owner !== planner)) continue;
+			t.add(n);
+		}
+	} else if (mode.kind === "waaTarget") {
+		const w = navalPreview().waa[mode.waa];
+		if (!w || w.position.state !== "sea") return t;
+		const seaId = w.position.sea;
+		if (mode.op === "move") for (const n of seaNeighbours(seaId)) t.add(n);
+		else for (const m of MOKU) if (hasBeach(m.id, seaId)) t.add(m.id);
+	}
+	return t;
+}
+
+function routes(): Route[] {
+	if (planner === null || handover !== null || inDraft() || inSetup()) return [];
+	const out: Route[] = [];
+	const colour = game.players[planner].colour;
+	for (const m of draft().land) {
+		const u = game.units[m.units[0]];
+		const start = m.fromLanding ?? (u && u.location.at === "moku" ? u.location.moku : null);
+		if (!start) continue;
+		out.push({ colour, points: [labelPoint(start), ...m.path.map(labelPoint)] });
+	}
+	for (const [waaId, actions] of Object.entries(draft().waa)) {
+		const w = game.waa[waaId];
+		if (!w) continue;
+		const pts: [number, number][] = [waaPoint(game, w)];
+		let seaId = w.position.sea;
+		for (const a of actions) {
+			if (a.type === "launch") pts.push(labelPoint(seaId));
+			else if (a.type === "move") {
+				const gate = sea(seaId).gates[a.to];
+				if (gate) pts.push(gate);
+				seaId = a.to;
+				pts.push(labelPoint(seaId));
+			} else if (a.type === "beach") pts.push(beachPoint(a.moku, seaId));
+		}
+		out.push({ colour, points: pts, dashed: true });
+	}
+	return out;
+}
+
+// ---------- describing orders ----------
+
+function esc(s: string): string {
+	return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+function tally(units: (Unit | undefined)[]): string {
+	const counts = new Map<UnitType, number>();
+	for (const u of units) if (u) counts.set(u.type, (counts.get(u.type) ?? 0) + 1);
+	return UNIT_ORDER.filter((t) => counts.has(t))
+		.map((t) => `${UNIT_STATS[t].name}${counts.get(t)! > 1 ? " ×" + counts.get(t) : ""}`)
+		.join(", ");
+}
+
+function describeAction(a: WaaAction): string {
+	switch (a.type) {
+		case "launch": return "Launch";
+		case "move": return `Sail to ${region(a.to).name}`;
+		case "beach": return `Beach at ${moku(a.moku).name}`;
+		case "embark": return `Take ${tally(a.units.map((id) => game.units[id]))} aboard at ${moku(a.moku).name}`;
+		case "land": return `Put ${tally(a.units.map((id) => game.units[id]))} ashore at ${moku(a.moku).name}`;
+		case "scuttle": return "Scuttle";
+	}
+}
+
+function describeLandMove(m: LandMove): string {
+	const u = game.units[m.units[0]];
+	const from = m.fromLanding ? moku(m.fromLanding).name : u && u.location.at === "moku" ? moku(u.location.moku).name : "?";
+	const how = m.fromLanding ? "After landing, marching on: " : "";
+	return `${how}${tally(m.units.map((id) => game.units[id]))}: ${from} → ${m.path.map((p) => moku(p).name).join(" → ")}`;
+}
+
+// ---------- actions ----------
+
+function addWaaAction(waaId: WaaId, action: WaaAction): void {
+	(draft().waa[waaId] ??= []).push(action);
+}
+
+function onRegionClick(id: RegionId): void {
+	if (playback || confirming || newGameOpen || handover !== null) return;
+	if (inDraft() && planner !== null && !isSubmitted(planner)) {
+		toggleRank(id);
+		return draw();
+	}
+	if (mode.kind === "place") {
+		if (!targetsForMode().has(id)) return;
+		placeAt(id);
+		return draw();
+	}
+	if (mode.kind === "path") {
+		if (!targetsForMode().has(id)) return;
+		mode.path.push(id);
+		if (mode.path.length >= mode.limit) finishPath();
+		return draw();
+	}
+	if (pickedHere().length && targetsForMode().has(id)) {
+		// Clicking a neighbouring moku with units picked sends them there
+		const path = startPath();
+		if (path) {
+			path.path.push(id);
+			if (path.path.length >= path.limit) finishPath();
+		}
+		return draw();
+	}
+	if (mode.kind === "waaTarget") {
+		if (!targetsForMode().has(id)) return;
+		const { waa, op } = mode;
+		if (op === "move") {
+			addWaaAction(waa, { type: "move", to: id });
+			mode = { kind: "idle" };
+		} else if (op === "beach") {
+			addWaaAction(waa, { type: "beach", moku: id });
+			mode = { kind: "idle" };
+		} else {
+			picks = {};
+			mode = { kind: "waaUnits", waa, op, moku: id };
+		}
+		return draw();
+	}
+	resetSelection();
+	selectedMoku = id;
+	draw();
+}
+
+function onWaaClick(id: WaaId): void {
+	if (playback || confirming || newGameOpen || handover !== null) return;
+	resetSelection();
+	selectedWaa = id;
+	draw();
+}
+
+function startPath(): { path: RegionId[]; limit: number } | null {
+	if (!selectedMoku || planner === null) return null;
+	const units = pickedUnits(landMovable(selectedMoku));
+	if (units.length === 0) return null;
+	const hasAlii = units.some((id) => game.units[id].type === "alii");
+	const limit = inKauwela() && hasAlii ? aliiMoveCount(game.players[planner].mana) : 1;
+	const m = { kind: "path" as const, units, from: selectedMoku, path: [] as RegionId[], limit };
+	mode = m;
+	return m;
+}
+
+function finishPath(): void {
+	if (mode.kind !== "path" || mode.path.length === 0) return;
+	draft().land.push({ units: mode.units, path: mode.path, ...(mode.fromLanding ? { fromLanding: mode.from } : {}) });
+	resetSelection();
+}
+
+function submitCurrent(): void {
+	if (planner === null) return;
+	const order = inSetup() ? setupOrderOf(sDraft()) : null;
+	if (inSetup() && !order) {
+		alertBox = "Place your aliʻi before submitting";
+		return;
+	}
+	const r = inDraft() ? submitDraft(game, planner, dDraft())
+		: inSetup() ? submitSetup(game, planner, order!)
+		: inKauwela() ? submitKauwela(game, planner, draft()) : inConsolidation() ? submitConsolidation(game, planner, draft()) : submitHiring(game, planner, hDraft());
+	if (!r.ok) {
+		alertBox = r.error;
+		return;
+	}
+	const before = phaseKey(game);
+	game = r.value;
+	resetSelection();
+	if (before === "draft" || before === "setup") {
+		// the moku are dealt, or the starting units are on the board: on to the next player or step
+		if (phaseKey(game) !== before) {
+			if (before === "draft") dDrafts = {};
+			if (before === "setup") sDrafts = {};
+		}
+		nextPlanner();
+		return;
+	}
+	if (phaseKey(game) !== before) {
+		// everyone is in: watch what happened, then go on to the next step
+		if (before === "kauwela") kDrafts = {};
+		if (before === "makahiki-consolidation") cDrafts = {};
+		if (before === "makahiki-hiring") hDrafts = {};
+		planner = null;
+		handover = null;
+		startPlayback();
+		if (!playback) nextPlanner(); // nothing to watch
+		return;
+	}
+	nextPlanner();
+}
+
+// ---------- choosing moku (ranked deal) and placing starting units ----------
+
+function dDraft(): RegionId[] {
+	if (planner === null) return [];
+	return (dDrafts[planner] ??= []);
+}
+
+function sDraft(): SetupDraft {
+	if (planner === null) return { placements: [] };
+	return (sDrafts[planner] ??= { placements: [] });
+}
+
+const PRINCIPAL = new Set(PRINCIPAL_MOKU.map((m) => m.id));
+
+// Clicking a moku while ranking adds it to the end of the list, or takes it off
+function toggleRank(id: RegionId): void {
+	if (region(id).kind !== "moku") return;
+	if (!PRINCIPAL.has(id)) {
+		alertBox = `${moku(id).name} always starts empty, so it can't be ranked`;
+		return;
+	}
+	const list = dDraft();
+	const i = list.indexOf(id);
+	if (i >= 0) list.splice(i, 1);
+	else list.push(id);
+}
+
+function setupOrderOf(d: SetupDraft): SetupOrder | null {
+	if (!d.aliiMoku || !d.aliiBeach) return null;
+	return { placements: d.placements, aliiMoku: d.aliiMoku, aliiBeach: d.aliiBeach };
+}
+
+// Extra starting units not yet placed
+function setupUnplaced(): UnitType[] {
+	const left = SETUP_EXTRA_UNITS.slice();
+	for (const p of sDraft().placements) {
+		const i = left.indexOf(p.type);
+		if (i >= 0) left.splice(i, 1);
+	}
+	return left;
+}
+
+function countList(types: UnitType[]): string {
+	const counts = new Map<UnitType, number>();
+	for (const t of types) counts.set(t, (counts.get(t) ?? 0) + 1);
+	return [...counts].map(([t, n]) => `${UNIT_STATS[t].name}${n > 1 ? ` ×${n}` : ""}`).join(", ");
+}
+
+// What still stops this setup from being submitted
+function setupErrors(): string[] {
+	if (planner === null) return [];
+	const d = sDraft();
+	const out: string[] = [];
+	const left = setupUnplaced();
+	if (left.length) out.push(`Still to place: ${countList(left)}`);
+	if (!d.aliiMoku) out.push("Still to place: your aliʻi, with its escort and waʻa");
+	if (!out.length) {
+		const e = validateSetupOrder(game, planner, setupOrderOf(d)!);
+		if (e) out.push(e);
+	}
+	return out;
+}
+
+// The board with this player's starting units where they're to go (faded)
+function setupPreview(): { state: GameState; planned: Set<string> } {
+	const after = clone(game);
+	if (planner === null) return { state: after, planned: new Set() };
+	const d = sDraft();
+	for (const p of d.placements) addUnit(after, p.type, planner, { at: "moku", moku: p.moku });
+	if (d.aliiMoku) {
+		addUnit(after, "alii", planner, { at: "moku", moku: d.aliiMoku });
+		for (const t of ALII_ESCORT) addUnit(after, t, planner, { at: "moku", moku: d.aliiMoku });
+		if (d.aliiBeach) addWaa(after, "waa", planner, { state: "beached", moku: d.aliiMoku, sea: d.aliiBeach });
+	}
+	const planned = new Set<string>([...Object.keys(after.units), ...Object.keys(after.waa)].filter((id) => !(id in game.units) && !(id in game.waa)));
+	return { state: after, planned };
+}
+
+// Spread the extra units not yet placed over the moku with fewest so far; put the aliʻi,
+// if not yet placed, with the most units
+function placeSetupRest(): void {
+	if (planner === null) return;
+	const d = sDraft();
+	const owned = mokuOwnedBy(game, planner);
+	for (const type of setupUnplaced()) {
+		const counts = owned.map((m) => [m, d.placements.filter((x) => x.moku === m).length] as const).filter(([, n]) => n < SETUP_MAX_EXTRA_PER_MOKU);
+		if (!counts.length) break;
+		const min = Math.min(...counts.map(([, n]) => n));
+		d.placements.push({ moku: counts.find(([, n]) => n === min)![0], type });
+	}
+	if (!d.aliiMoku && owned.length) {
+		const size = (m: RegionId) => d.placements.filter((x) => x.moku === m).length;
+		const best = owned.slice().sort((a, b) => size(b) - size(a))[0];
+		d.aliiMoku = best;
+		d.aliiBeach = moku(best).beaches[0].sea;
+	}
+}
+
+// ---------- hiring and placement ----------
+
+// What is still to be placed: the pool less what's been placed
+function unplaced(): { units: UnitType[]; waa: WaaType[]; ground: boolean } {
+	if (planner === null) return { units: [], waa: [], ground: false };
+	const pool = placementPool(game, planner, hDraft().hire);
+	const units = pool.units.slice();
+	for (const x of hDraft().units) {
+		const i = units.indexOf(x.type);
+		if (i >= 0) units.splice(i, 1);
+	}
+	const waa = pool.waa.slice();
+	for (const x of hDraft().waa) {
+		const i = waa.indexOf(x.type);
+		if (i >= 0) waa.splice(i, 1);
+	}
+	return { units, waa, ground: grantFor(game, planner).trainingGround && !hDraft().trainingGround };
+}
+
+// id is a moku, or (placing a waʻa, once its moku is chosen) the sea zone of the beach wanted
+function placeAt(id: RegionId): void {
+	if (mode.kind !== "place") return;
+	if (mode.what === "setup") {
+		sDraft().placements.push({ moku: id, type: mode.type });
+		if (!setupUnplaced().includes(mode.type)) mode = { kind: "idle" };
+		return;
+	}
+	if (mode.what === "alii") {
+		const s = sDraft();
+		if (region(id).kind === "moku") {
+			const beaches = moku(id).beaches;
+			if (beaches.length > 1) {
+				// step 1 of 2: moku chosen; now pick the beach for its waʻa (by its sea zone)
+				mode = { kind: "place", what: "alii", moku: id };
+				return;
+			}
+			s.aliiMoku = id;
+			s.aliiBeach = beaches[0].sea;
+		} else if (mode.moku) {
+			s.aliiMoku = mode.moku;
+			s.aliiBeach = id;
+		} else return;
+		mode = { kind: "idle" };
+		return;
+	}
+	const d = hDraft();
+	if (mode.what === "unit") d.units.push({ moku: id, type: mode.type });
+	else if (mode.what === "waa") {
+		if (region(id).kind === "moku") {
+			const beaches = moku(id).beaches;
+			if (beaches.length > 1) {
+				// step 1 of 2: moku chosen; now pick which beach (by its sea zone)
+				mode = { kind: "place", what: "waa", type: mode.type, moku: id };
+				return;
+			}
+			d.waa.push({ moku: id, sea: beaches[0].sea, type: mode.type });
+		} else if (mode.moku) d.waa.push({ moku: mode.moku, sea: id, type: mode.type });
+		else return;
+	} else d.trainingGround = id;
+	// keep placing the same kind while there are more of it (a waʻa starts again at choosing the moku)
+	const left = unplaced();
+	if (mode.what === "unit") {
+		if (!left.units.includes(mode.type)) mode = { kind: "idle" };
+	} else if (mode.what === "waa") {
+		mode = left.waa.includes(mode.type) ? { kind: "place", what: "waa", type: mode.type } : { kind: "idle" };
+	} else mode = { kind: "idle" };
+}
+
+// Fewer hired: take back placements that no longer have a unit to go with them
+function trimPlacements(): void {
+	if (planner === null) return;
+	const d = hDraft();
+	const pool = placementPool(game, planner, d.hire);
+	const keep = <T extends { type: string }>(list: T[], allowed: string[]): T[] => {
+		const left = allowed.slice();
+		const out: T[] = [];
+		for (const x of list) {
+			const i = left.indexOf(x.type);
+			if (i >= 0) {
+				left.splice(i, 1);
+				out.push(x);
+			}
+		}
+		return out;
+	};
+	d.units = keep(d.units, pool.units);
+	d.waa = keep(d.waa, pool.waa);
+}
+
+// Put everything not yet placed into the moku with fewest new units so far
+function placeRest(): void {
+	if (planner === null) return;
+	const d = hDraft();
+	const owned = mokuOwnedBy(game, planner);
+	if (!owned.length) return;
+	const left = unplaced();
+	for (const type of left.units) {
+		const counts = owned.map((m) => [m, d.units.filter((x) => x.moku === m).length] as const);
+		const min = Math.min(...counts.map(([, n]) => n));
+		// among the emptiest, prefer moku with fewest units already there
+		const choice = counts.filter(([, n]) => n === min).map(([m]) => m).sort((a, b) => unitsInMoku(game, a).length - unitsInMoku(game, b).length)[0];
+		d.units.push({ moku: choice, type });
+	}
+	const coast = owned.filter((m) => moku(m).beaches.length);
+	const home = aliiOf(game, planner);
+	const homeMoku = home?.location.at === "moku" && coast.includes(home.location.moku) ? home.location.moku : coast[0];
+	for (const type of left.waa) if (homeMoku) d.waa.push({ moku: homeMoku, sea: moku(homeMoku).beaches[0].sea, type });
+}
+
+function handleAction(act: string, data: DOMStringMap): void {
+	switch (act) {
+		case "tab":
+			if (privacyOn() && Number(data.pid) !== planner) handover = Number(data.pid);
+			planner = Number(data.pid);
+			resetSelection();
+			break;
+		case "handover-ok":
+			handover = null;
+			break;
+		case "save-file":
+			saveToFile();
+			break;
+		case "load-file":
+			loadFromFile();
+			break;
+		case "notice-ok":
+			notice = null;
+			break;
+		// ranking moku
+		case "rank-move": {
+			const list = dDraft();
+			const i = Number(data.i);
+			const j = i + Number(data.delta);
+			if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]];
+			break;
+		}
+		case "rank-rm":
+			dDraft().splice(Number(data.i), 1);
+			break;
+		case "rank-clear":
+			dDraft().length = 0;
+			break;
+		// placing starting units
+		case "setup-place":
+			mode = { kind: "place", what: "setup", type: data.type as UnitType };
+			selectedMoku = null;
+			break;
+		case "setup-alii":
+			mode = { kind: "place", what: "alii" };
+			selectedMoku = null;
+			break;
+		case "setup-rm":
+			sDraft().placements.splice(Number(data.i), 1);
+			break;
+		case "setup-rm-alii": {
+			const d = sDraft();
+			delete d.aliiMoku;
+			delete d.aliiBeach;
+			break;
+		}
+		case "setup-rest":
+			placeSetupRest();
+			mode = { kind: "idle" };
+			break;
+		case "set-alii-beach":
+			sDraft().aliiBeach = data.value!;
+			break;
+		// the new-game screen
+		case "ng-count":
+			readNewGameForm();
+			ngForm.count = Number(data.value);
+			break;
+		case "ng-colour":
+			readNewGameForm(); // redraw so the swatch shows the new colour
+			break;
+		case "ng-cancel":
+			if (quickStartDone()) newGameOpen = false;
+			ngForm.error = "";
+			break;
+		case "ng-start": {
+			readNewGameForm();
+			const settings = newGameSettings();
+			if (typeof settings === "string") {
+				ngForm.error = settings;
+				break;
+			}
+			endPlayback();
+			game = startGame(settings);
+			kDrafts = {};
+			cDrafts = {};
+			hDrafts = {};
+			dDrafts = {};
+			sDrafts = {};
+			newGameOpen = false;
+			realGame = true;
+			notice = null;
+			ngForm.error = "";
+			resetSelection();
+			nextPlanner();
+			break;
+		}
+		case "pick": {
+			const t = data.type as UnitType;
+			const max = Number(data.max);
+			picks[t] = Math.max(0, Math.min(max, (picks[t] ?? 0) + Number(data.delta)));
+			break;
+		}
+		case "pick-all":
+			for (const [t, n] of Object.entries(JSON.parse(data.counts!))) picks[t as UnitType] = n as number;
+			break;
+		case "land-start":
+			startPath();
+			break;
+		case "path-join": {
+			if (mode.kind !== "path") break;
+			const here = mode.path[mode.path.length - 1];
+			const units = mode.units;
+			mode.units = [...units, ...pickedUnits(landMovable(here).filter((u) => !units.includes(u.id)))];
+			picks = {};
+			break;
+		}
+		case "set-standing": {
+			const s = standing();
+			const v = data.value!;
+			if (data.field === "invaded") s.invaded = v as InvadedResponse;
+			if (data.field === "navalStance") s.navalStance = v as NavalStance;
+			if (data.field === "challenge") s.challenge = v as DuelChallenge;
+			if (data.field === "acceptChallenge") s.acceptChallenge = v === "yes";
+			if (data.field === "honourDuel") s.honourDuel = v === "yes";
+			draft().standing = s;
+			break;
+		}
+		case "casualty-move": {
+			const order = standing().casualtyOrder.slice();
+			const i = Number(data.i);
+			const j = i + Number(data.delta);
+			if (j >= 0 && j < order.length) [order[i], order[j]] = [order[j], order[i]];
+			draft().standing = { ...standing(), casualtyOrder: order };
+			break;
+		}
+		case "set-moku": {
+			const m = data.moku!;
+			const d = draft();
+			const o = { ...(d.moku?.[m] ?? {}) };
+			const v = data.value || undefined;
+			if (data.field === "invaded") o.invaded = v as InvadedResponse | undefined;
+			if (data.field === "retreatTo") o.retreatTo = v;
+			d.moku = { ...(d.moku ?? {}), [m]: o };
+			break;
+		}
+		case "set-waa-stance": {
+			const d = draft();
+			const v = data.value || undefined;
+			d.waaStance = { ...(d.waaStance ?? {}) };
+			if (v) d.waaStance[data.waa!] = v as NavalStance;
+			else delete d.waaStance[data.waa!];
+			break;
+		}
+		case "path-done":
+			finishPath();
+			break;
+		case "cancel":
+			mode = { kind: "idle" };
+			picks = {};
+			break;
+		case "waa": {
+			const op = data.op!;
+			const waaId = selectedWaa!;
+			const w = navalPreview().waa[waaId];
+			if (!w) break;
+			if (op === "launch") addWaaAction(waaId, { type: "launch" });
+			else if (op === "scuttle") addWaaAction(waaId, { type: "scuttle" });
+			else if ((op === "embark" || op === "land") && w.position.state === "beached") {
+				picks = {};
+				mode = { kind: "waaUnits", waa: waaId, op, moku: w.position.moku };
+			} else mode = { kind: "waaTarget", waa: waaId, op: op as "move" | "beach" | "embark" | "land" };
+			break;
+		}
+		case "units-confirm": {
+			if (mode.kind !== "waaUnits") break;
+			const units = pickedUnits(waaUnitPool(mode.waa, mode.op, mode.moku));
+			if (units.length) addWaaAction(mode.waa, { type: mode.op, moku: mode.moku, units });
+			mode = { kind: "idle" };
+			picks = {};
+			break;
+		}
+		case "inland": {
+			const units = data.units!.split(",");
+			mode = { kind: "path", units, from: data.moku!, path: [], limit: inlandLimit(game, units.map((id) => game.units[id]).filter(Boolean)), fromLanding: true };
+			selectedMoku = null;
+			selectedWaa = null;
+			break;
+		}
+		case "duel-reviewed":
+			draft().standing = { ...standing(), duelReviewed: true };
+			break;
+		case "rm-land":
+			draft().land.splice(Number(data.i), 1);
+			break;
+		case "rm-waa-action": {
+			const list = draft().waa[data.waa!];
+			list.splice(Number(data.i));
+			if (list.length === 0) delete draft().waa[data.waa!];
+			break;
+		}
+		case "review":
+			confirming = true;
+			break;
+		case "review-cancel":
+			confirming = false;
+			break;
+		case "review-submit":
+			confirming = false;
+			submitCurrent();
+			break;
+		case "hire": {
+			if (planner === null) break;
+			const t = data.type as UnitType | WaaType;
+			const d = hDraft();
+			const n = Math.max(0, (d.hire[t] ?? 0) + Number(data.delta));
+			if (n) d.hire[t] = n;
+			else delete d.hire[t];
+			trimPlacements();
+			break;
+		}
+		case "place":
+			if (data.what === "ground") mode = { kind: "place", what: "ground" };
+			else if (data.what === "waa") mode = { kind: "place", what: "waa", type: data.type as WaaType };
+			else mode = { kind: "place", what: "unit", type: data.type as UnitType };
+			selectedMoku = null;
+			selectedWaa = null;
+			break;
+		case "place-rest":
+			placeRest();
+			mode = { kind: "idle" };
+			break;
+		case "rm-place": {
+			const d = hDraft();
+			if (data.what === "ground") delete d.trainingGround;
+			else (data.what === "waa" ? d.waa : d.units).splice(Number(data.i), 1);
+			break;
+		}
+		case "set-promote":
+			hDraft().promote = data.value || undefined;
+			break;
+		case "set-waa-beach": {
+			const x = hDraft().waa[Number(data.i)];
+			if (x) x.sea = data.value!;
+			break;
+		}
+		case "withdraw": {
+			if (planner === null) break;
+			const r = inDraft() ? withdrawDraft(game, planner) : inSetup() ? withdrawSetup(game, planner)
+				: inKauwela() ? withdrawKauwela(game, planner) : inConsolidation() ? withdrawConsolidation(game, planner) : withdrawHiring(game, planner);
+			if (r.ok) game = r.value;
+			resetSelection();
+			break;
+		}
+		case "pb-play":
+			if (playback) {
+				playback.playing = !playback.playing;
+				if (playback.battle) {
+					// a battle is showing: pause or resume it; the replay carries on after it
+					if (playback.playing) playback.battle.play();
+					else playback.battle.pause();
+				} else if (playback.playing) {
+					if (playback.i >= playback.frames.length - 1) {
+						cancelReplayWork();
+						playback.i = 0;
+					}
+					scheduleNext(true);
+				} else clearTimer();
+			}
+			break;
+		case "pb-prev":
+			if (playback) {
+				cancelReplayWork();
+				playback.playing = false;
+				playback.i = Math.max(0, playback.i - 1);
+			}
+			break;
+		case "pb-next":
+			if (playback) {
+				cancelReplayWork();
+				playback.playing = false;
+				void advance();
+				return;
+			}
+			break;
+		case "pb-battles":
+			showBattles = !showBattles;
+			if (!showBattles && playback?.battle) playback.battle.skip();
+			break;
+		case "pb-speed":
+			if (playback) playback.speed = data.speed as Speed;
+			break;
+		case "pb-mode":
+			setReplayMode(data.mode as ReplayMode);
+			break;
+		case "pb-end":
+			endPlayback();
+			break;
+		case "pb-watch":
+			rewatching = planner;
+			startPlayback();
+			return;
+		case "new-game":
+			newGameOpen = true;
+			break;
+	}
+	draw();
+}
+
+// ---------- replay ----------
+
+function clearTimer(): void {
+	if (playback?.timer) clearTimeout(playback.timer);
+	if (playback) playback.timer = null;
+}
+
+// Stop whatever the replay is in the middle of (a move animation, a zoom, a battle), so it
+// can jump somewhere else. Pending steps check the token and quietly give up.
+function cancelReplayWork(): void {
+	if (!playback) return;
+	const pb = playback;
+	clearTimer();
+	pb.token++;
+	pb.battle?.close();
+	pb.battle = null;
+	pb.during = null;
+	if (pb.zoomed) {
+		Object.assign(view, fullView());
+		pb.zoomed = false;
+	}
+}
+
+function startPlayback(): void {
+	const all = game.replay?.frames;
+	if (!all?.length) return;
+	cancelReplayWork();
+	Object.assign(view, fullView()); // watch the whole board
+	playback = { all, frames: framesFor(all, replayMode), i: 0, moveI: 0, playing: true, speed: playback?.speed ?? "normal", timer: null, token: 0, battle: null, zoomed: false, during: null };
+	draw();
+	scheduleNext(false);
+}
+
+// The engine records one frame per waʻa action or land move; frames with the same label
+// belong to the same step. In "steps" mode each step's frames are merged into one: the
+// board as it stands at the end of the step, with all its log lines and battles.
+function framesFor(all: ReplayFrame[], mode: ReplayMode): ReplayFrame[] {
+	if (mode === "moves") return all;
+	const out: ReplayFrame[] = [];
+	for (const f of all) {
+		const prev = out[out.length - 1];
+		if (prev && prev.label === f.label) {
+			const battles = [...new Set([...(prev.battles ?? []), ...(f.battles ?? [])])];
+			const fights = [...(prev.fights ?? []), ...(f.fights ?? [])];
+			out[out.length - 1] = {
+				label: f.label,
+				units: f.units,
+				waa: f.waa,
+				owner: f.owner,
+				log: [...prev.log, ...f.log],
+				...(battles.length ? { battles } : {}),
+				...(fights.length ? { fights } : {}),
+			};
+		} else out.push({ ...f, player: undefined });
+	}
+	return out;
+}
+
+// Index of the step (group of same-label frames) that frame i belongs to
+function stepIndex(frames: ReplayFrame[], i: number): number {
+	let n = 0;
+	for (let k = 1; k <= i; k++) if (frames[k].label !== frames[k - 1].label) n++;
+	return n;
+}
+
+// Switch between one-move-at-a-time and whole steps, staying at the same point in the round.
+// Going from moves to steps shows the step the current move is in. Going back returns to
+// the move you were on if you're still in its step; otherwise it shows the step's last
+// move, so the board doesn't jump.
+function setReplayMode(mode: ReplayMode): void {
+	if (!playback || mode === replayMode) {
+		replayMode = mode;
+		return;
+	}
+	replayMode = mode;
+	cancelReplayWork();
+	const pb = playback;
+	if (mode === "steps") {
+		pb.moveI = pb.i;
+		pb.i = stepIndex(pb.frames, pb.i);
+		pb.frames = framesFor(pb.all, mode);
+	} else {
+		const step = pb.i;
+		pb.frames = framesFor(pb.all, mode);
+		if (stepIndex(pb.frames, pb.moveI) === step) pb.i = pb.moveI;
+		else {
+			let i = 0;
+			while (i + 1 < pb.frames.length && stepIndex(pb.frames, i + 1) <= step) i++;
+			pb.i = i;
+		}
+	}
+	if (pb.playing) scheduleNext(false);
+}
+
+// How long to wait on a frame: longer when there's more to read
+function holdFor(f: ReplayFrame, speed: Speed): number {
+	const sp = SPEEDS[speed];
+	return sp.hold + Math.min(Math.max(f.log.length - 1, 0), 6) * sp.perLine;
+}
+
+function endPlayback(): void {
+	cancelReplayWork();
+	playback = null;
+	if (rewatching !== null && pending().includes(rewatching)) {
+		// back to the player who stopped to watch it again, with no hand-over
+		planner = rewatching;
+		handover = null;
+	} else nextPlanner();
+	rewatching = null;
+}
+
+// Wait on the current frame, then animate to the next
+function scheduleNext(immediate: boolean): void {
+	if (!playback) return;
+	clearTimer();
+	const pb = playback;
+	pb.timer = window.setTimeout(() => {
+		if (playback !== pb || !pb.playing) return;
+		if (pb.i >= pb.frames.length - 1) {
+			pb.playing = false;
+			draw();
+			return;
+		}
+		void advance();
+	}, immediate ? 0 : holdFor(pb.frames[pb.i], pb.speed));
+}
+
+const wait = (ms: number) => new Promise<void>((res) => window.setTimeout(res, ms));
+
+// Move to the next frame. If it holds battles (and battles are shown): zoom in on them,
+// slide the pieces, play each battle in the battle box, then zoom back out.
+async function advance(): Promise<void> {
+	if (!playback || playback.i >= playback.frames.length - 1) return;
+	const pb = playback;
+	clearTimer();
+	const token = ++pb.token;
+	const stale = () => playback !== pb || pb.token !== token;
+	const prev = frameState(pb.frames[pb.i]);
+	pb.i += 1;
+	const frame = pb.frames[pb.i];
+	const fights = showBattles ? frame.fights ?? [] : [];
+	const ms = SPEEDS[pb.speed].move;
+	document.getElementById("side")!.innerHTML = sidebar();
+
+	if (fights.length) {
+		pb.zoomed = true;
+		await animateView(battleView(fights.map((f) => f.where)), ms);
+		if (stale()) return;
+	}
+	// While battles play, the board shows the fighters still standing and the moku still held
+	// by whoever held it, so the outcome isn't given away before the battle box shows it
+	const during = fights.length ? beforeBattles(prev, frameState(frame), fights) : frameState(frame);
+	const { base, movers } = transition(prev, during);
+	drawBoard(base, { movers, battles: frame.battles });
+	startMovers(document.querySelector("#board svg")!, ms);
+	await wait(ms + 50);
+	if (stale()) return;
+	pb.during = fights.length ? during : null;
+	draw();
+
+	for (const report of fights) {
+		const box = new BattleBox(document.getElementById("battle")!, report, {
+			players: game.players,
+			phaseMs: () => PHASE_MS[pb.speed],
+			autoClose: () => pb.playing,
+		});
+		pb.battle = box;
+		document.getElementById("side")!.innerHTML = sidebar();
+		await box.done;
+		if (stale()) return;
+		pb.battle = null;
+	}
+	if (fights.length) {
+		pb.during = null;
+		draw(); // the board and log as they stand after the battles
+		await animateView(fullView(), ms);
+		if (stale()) return;
+		pb.zoomed = false;
+	}
+	if (pb.playing) scheduleNext(false);
+}
+
+// The board as the battles begin: this frame's positions, but with the units that fall in
+// its battles still standing where they were, and the battle sites still held by their
+// previous owners
+function beforeBattles(prev: GameState, cur: GameState, fights: BattleReport[]): GameState {
+	const s = clone(cur);
+	for (const f of fights) {
+		for (const u of [...f.attackers, ...f.defenders]) if (!s.units[u.id] && prev.units[u.id]) s.units[u.id] = structuredClone(prev.units[u.id]);
+		if (f.kind === "land") s.owner[f.where] = prev.owner[f.where];
+	}
+	// a waʻa sunk in battle keeps its place until the battle is over
+	for (const w of Object.values(prev.waa)) if (!s.waa[w.id] && Object.values(s.units).some((u) => u.location.at === "waa" && u.location.waa === w.id)) s.waa[w.id] = structuredClone(w);
+	return s;
+}
+
+// A view of the battle sites, in the part of the board the battle box doesn't cover
+function battleView(where: RegionId[]): ViewBox {
+	const boxes = where.map(regionBox);
+	const x0 = Math.min(...boxes.map((b) => b.x));
+	const y0 = Math.min(...boxes.map((b) => b.y));
+	const x1 = Math.max(...boxes.map((b) => b.x + b.w));
+	const y1 = Math.max(...boxes.map((b) => b.y + b.h));
+	const boardEl = document.getElementById("board")!;
+	const W = boardEl.clientWidth || 1000;
+	const H = boardEl.clientHeight || 700;
+	const full = fullView();
+	// a viewBox with the board's own shape, so the map fills it exactly
+	let w = Math.max((x1 - x0) * 3.5, full.w / 3);
+	let h = (w * H) / W;
+	if ((y1 - y0) * 2.2 > h) {
+		h = (y1 - y0) * 2.2;
+		w = (h * W) / H;
+	}
+	const open = Math.max(0.35, (W - BATTLE_BOX_W - 32) / W); // share of the width left of the box
+	return { x: (x0 + x1) / 2 - (w * open) / 2, y: (y0 + y1) / 2 - h / 2, w, h };
+}
+
+// Glide the map's view to a target
+function animateView(target: ViewBox, ms: number): Promise<void> {
+	const from = { ...view };
+	const start = performance.now();
+	return new Promise((res) => {
+		const tick = (now: number) => {
+			const t = Math.min(1, (now - start) / ms);
+			const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // ease in-out
+			view.x = from.x + (target.x - from.x) * e;
+			view.y = from.y + (target.y - from.y) * e;
+			view.w = from.w + (target.w - from.w) * e;
+			view.h = from.h + (target.h - from.h) * e;
+			document.querySelector("#board svg")?.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+			if (t < 1) requestAnimationFrame(tick);
+			else res();
+		};
+		requestAnimationFrame(tick);
+	});
+}
+
+function frameState(f: ReplayFrame): GameState {
+	const s = clone(game);
+	s.units = structuredClone(f.units);
+	s.waa = structuredClone(f.waa);
+	s.owner = { ...f.owner };
+	return s;
+}
+
+function unitPoint(s: GameState, u: Unit): [number, number] | null {
+	if (u.location.at === "moku") return labelPoint(u.location.moku);
+	const w = s.waa[u.location.waa];
+	return w ? waaPoint(s, w) : null;
+}
+
+// The board for an animated step: the new positions with the moving pieces taken out,
+// and the moving pieces sliding from old to new
+function transition(prev: GameState, cur: GameState): { base: GameState; movers: Mover[] } {
+	const base = clone(cur);
+	const groups = new Map<string, Mover>();
+	for (const u of Object.values(cur.units)) {
+		const before = prev.units[u.id];
+		if (!before || JSON.stringify(before.location) === JSON.stringify(u.location)) continue;
+		const from = unitPoint(prev, before);
+		const to = unitPoint(cur, u);
+		delete base.units[u.id];
+		if (!from || !to) continue;
+		const key = `${u.owner}:${u.type}:${from}:${to}`;
+		const g = groups.get(key);
+		if (g) g.count++;
+		else groups.set(key, { icon: iconFor(u.type), colour: cur.players[u.owner].colour, from, to, count: 1 });
+	}
+	for (const w of Object.values(cur.waa)) {
+		const before = prev.waa[w.id];
+		if (!before || JSON.stringify(before.position) === JSON.stringify(w.position)) continue;
+		delete base.waa[w.id];
+		const cargo = unitsOnWaa(cur, w.id).length;
+		groups.set(`waa:${w.id}`, { icon: waaIcon(w.type), colour: cur.players[w.owner].colour, from: waaPoint(prev, before), to: waaPoint(cur, w), count: cargo });
+	}
+	// cargo of a moving waʻa travels with it
+	for (const u of Object.values(base.units)) if (u.location.at === "waa" && !base.waa[u.location.waa]) delete base.units[u.id];
+	return { base, movers: [...groups.values()] };
+}
+
+// ---------- rendering ----------
+
+function drawBoard(state: GameState, extra: { planned?: Set<string>; movers?: Mover[]; battles?: RegionId[] } = {}): void {
+	document.getElementById("board")!.replaceChildren(
+		renderBoard(state, {
+			planned: extra.planned,
+			battles: extra.battles,
+			movers: extra.movers,
+			selected: playback || handover !== null ? null : selectedMoku ?? (mode.kind === "path" ? mode.from : null),
+			selectedWaa: playback || handover !== null ? null : selectedWaa,
+			targets: playback ? undefined : targetsForMode(),
+			routes: playback ? undefined : routes(),
+			badges: rankBadges(),
+			onRegionClick,
+			onWaaClick,
+			view,
+		}),
+	);
+}
+
+// The player's ranked list, numbered on the map
+function rankBadges(): Map<RegionId, string> | undefined {
+	if (playback || !inDraft() || planner === null || handover !== null) return undefined;
+	return new Map(dDraft().map((m, i) => [m, String(i + 1)]));
+}
+
+function draw(): void {
+	scheduleAutosave();
+	if (playback) {
+		drawBoard(playback.during ?? frameState(playback.frames[playback.i]), { battles: playback.frames[playback.i].battles });
+	} else {
+		const pv = planView();
+		drawBoard(pv.state, { planned: pv.planned });
+	}
+	// A problem drawing the panel must never freeze the screen silently
+	try {
+		document.getElementById("side")!.innerHTML = sidebar();
+		document.getElementById("modal")!.innerHTML = confirming ? reviewDialog() : newGameOpen ? newGameDialog() : "";
+		document.getElementById("modal")!.classList.toggle("open", confirming || newGameOpen);
+	} catch (e) {
+		console.error(e);
+		resetSelection();
+		confirming = false;
+		document.getElementById("side")!.innerHTML = `<div class="errors"><p><b>Something went wrong drawing this panel.</b> The selection was cleared; your orders are kept. Please tell Claude: ${esc(String(e))} (seed ${seed}, round ${game.round})</p></div>` + sidebar();
+	}
+}
+
+function counterRows(pool: Unit[]): string {
+	const counts = new Map<UnitType, number>();
+	for (const u of pool) counts.set(u.type, (counts.get(u.type) ?? 0) + 1);
+	if (counts.size === 0) return "";
+	const all = Object.fromEntries(counts);
+	let html = `<div class="picker">`;
+	for (const t of UNIT_ORDER) {
+		if (!counts.has(t)) continue;
+		const max = counts.get(t)!;
+		const n = picks[t] ?? 0;
+		html += `<div class="pick-row"><span>${UNIT_STATS[t].name}</span>
+			<button data-act="pick" data-type="${t}" data-delta="-1" data-max="${max}" ${n === 0 ? "disabled" : ""}>−</button>
+			<span class="n">${n}/${max}</span>
+			<button data-act="pick" data-type="${t}" data-delta="1" data-max="${max}" ${n === max ? "disabled" : ""}>+</button></div>`;
+	}
+	html += `<button class="link" data-act="pick-all" data-counts='${JSON.stringify(all)}'>Select all</button></div>`;
+	return html;
+}
+
+function sidebar(): string {
+	let html = `<h1>Aliʻi Ai Moku</h1>`;
+	if (notice) html += `<div class="notice"><p>${esc(notice)}</p><button class="link" data-act="notice-ok">OK</button></div>`;
+	if (playback) {
+		const t = game.replay?.title ?? "";
+		const season = t.startsWith("Kauwela") ? "Kauwela (action)" : t.startsWith("Consolidation") ? "End of the Kauwela, and the Makahiki" : "Makahiki (planning)";
+		html += `<p class="phase">Round ${game.replay?.round} · ${season}</p>`;
+		html += playbackPanel();
+	} else {
+		const phase = inDraft() ? "Setup · choosing moku" : inSetup() ? "Setup · starting units" : inKauwela() ? "Kauwela (action)" : inConsolidation() ? "Kauwela · consolidation" : inHiring() ? "Makahiki · hiring and placement" : "Game over";
+		html += inDraft() || inSetup() ? `<p class="phase">${phase}</p>` : `<p class="phase">Round ${game.round} · ${phase}</p>`;
+		if (inDraft() || inSetup() || inKauwela() || inConsolidation() || inHiring()) html += planningPanel();
+		if (game.phase.name === "over") html += gameOverPanel();
+	}
+	html += `<h2>Players</h2><ol class="players">`;
+	for (const pid of game.turnOrder) {
+		const p = game.players[pid];
+		const leaderless = aliiOf(game, pid) || inDraft() || inSetup() ? "" : ` · <span class="warn" title="No aliʻi: a koa, maʻa or lua they hire can be promoted the Makahiki after, if it survives">no aliʻi</span>`;
+		html += `<li><span class="swatch" style="background:${p.colour}"></span>${esc(p.name)} <span class="stat">mana ${p.mana} · ${mokuOwnedBy(game, p.id).length} moku${leaderless}</span></li>`;
+	}
+	html += `</ol>`;
+	const out = game.players.filter((p) => p.eliminated);
+	if (out.length) html += `<p class="stat">Out of the game: ${out.map((p) => esc(p.name)).join(", ")}</p>`;
+	if (selectedMoku && mode.kind === "idle" && !playback && handover === null) html += mokuInfo(selectedMoku);
+	html += `<p class="seed">seed ${seed} · <button class="link" data-act="new-game">new game…</button>`;
+	if (realGame) html += ` · <button class="link" data-act="save-file">save to file</button>`;
+	html += ` · <button class="link" data-act="load-file">load from file…</button></p>`;
+	if (realGame) html += `<p class="hint">Saved automatically in this browser after every change.</p>`;
+	html += `<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>`;
+	return html;
+}
+
+function playbackPanel(): string {
+	const pb = playback!;
+	const f = pb.frames[pb.i];
+	const last = pb.i === pb.frames.length - 1;
+	const title = game.replay?.title ?? "Results";
+	let html = `<div class="panel playback"><h2>${esc(title)}</h2>`;
+	html += `<div class="pb-mode">${(["moves", "steps"] as ReplayMode[]).map((m) => `<button class="mode ${replayMode === m ? "on" : ""}" data-act="pb-mode" data-mode="${m}">${m === "moves" ? "One move at a time" : "Whole steps"}</button>`).join("")}</div>`;
+	html += `<label class="pb-battles"><input type="checkbox" data-act="pb-battles" ${showBattles ? "checked" : ""}> Play out battles (zoom in, dice by dice)</label>`;
+	html += `<p class="step-no">${esc(stepHeading(pb, f))}</p>`;
+	if (f.player !== undefined) {
+		const p = game.players[f.player];
+		html += `<p class="pb-player" style="color:${p.colour}">${esc(p.name)}</p>`;
+	}
+	// while a battle is playing in the battle box, leave its outcome out of the log
+	let lines = f.log;
+	if (pb.battle) {
+		const cut = lines.findIndex((t) => /^\s+(Round|Free attack)/.test(t));
+		if (cut >= 0) lines = [...lines.slice(0, cut), "⚔ The battle is being fought…"];
+	}
+	html += lines.length ? `<ul class="log">${lines.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="hint">${f.label === "Start" ? "Positions as orders begin." : "Nothing happened in this step."}</p>`;
+	const unit = replayMode === "moves" ? "move" : "step";
+	html += `<div class="pb-controls">
+		<button data-act="pb-prev" ${pb.i === 0 ? "disabled" : ""} title="Previous ${unit}">◀</button>
+		<button data-act="pb-play">${pb.playing ? "Pause" : last ? "Replay" : "Play"}</button>
+		<button data-act="pb-next" ${last ? "disabled" : ""} title="Next ${unit}">▶</button>
+		<span class="speeds">${(Object.keys(SPEEDS) as Speed[]).map((s) => `<button class="speed ${pb.speed === s ? "on" : ""}" data-act="pb-speed" data-speed="${s}">${s}</button>`).join("")}</span>
+	</div>`;
+	const next = inConsolidation() ? "consolidation" : inHiring() ? "hiring and placement" : game.phase.name === "over" ? "the final board" : `planning round ${game.round}`;
+	html += `<button class="primary" data-act="pb-end">${last ? "Continue to" : "Skip to"} ${next}</button></div>`;
+	return html;
+}
+
+// e.g. "Step 2 of 3 · move 4 of 7", "Land moves · move 2 of 5", "Before the first step"
+function stepHeading(pb: NonNullable<typeof playback>, f: ReplayFrame): string {
+	if (f.label === "Start") return "Before the first step";
+	let text: string;
+	if (/^Step/.test(f.label)) {
+		const steps = pb.all.filter((g) => /^Step/.test(g.label)).map((g) => g.label);
+		const total = new Set(steps).size;
+		text = `${f.label} of ${total}`;
+	} else text = ({ Land: "Land moves", "Waʻa": "Waʻa actions", Aftermath: "After the fighting", Mana: "The Makahiki reckoning: mana and income", Placement: "New forces placed" } as Record<string, string>)[f.label] ?? f.label;
+	if (replayMode === "moves") {
+		// position of this frame among the consecutive frames of its step
+		let first = pb.i;
+		while (first > 0 && pb.frames[first - 1].label === f.label) first--;
+		let end = pb.i;
+		while (end + 1 < pb.frames.length && pb.frames[end + 1].label === f.label) end++;
+		text += ` · move ${pb.i - first + 1} of ${end - first + 1}`;
+	}
+	return text;
+}
+
+function planningPanel(): string {
+	const pend = pending();
+	if (planner === null) nextPlanner();
+	let html = `<div class="tabs">`;
+	for (const pid of game.turnOrder) {
+		const p = game.players[pid];
+		const done = !pend.includes(pid);
+		html += `<button class="tab ${pid === planner ? "on" : ""} ${done ? "done" : ""}" data-act="tab" data-pid="${pid}" style="--c:${p.colour}">${done ? "✓ " : ""}${esc(p.name)}</button>`;
+	}
+	html += `</div>`;
+	if (planner === null) return html;
+	if (handover !== null) return html + handoverPanel();
+	const me = game.players[planner];
+	const title = inDraft() ? `${esc(me.name)}'s moku` : inSetup() ? `${esc(me.name)}'s starting units` : inKauwela() ? `${esc(me.name)}'s orders` : inConsolidation() ? `${esc(me.name)}'s consolidation` : `${esc(me.name)}'s Makahiki`;
+	html += `<div class="panel"><h2 style="color:${me.colour}">${title}</h2>`;
+	if (isSubmitted(planner)) {
+		html += `<p>Submitted. ${esc(me.name)} can take these back and change them until the last player submits.</p>`;
+		html += inDraft() ? draftList(false) : inSetup() ? setupList(false) : inHiring() ? manaReport(planner) + promotionPanel(planner, false) + placementList(false) : ordersList(false);
+		html += `<button data-act="withdraw">Withdraw and edit</button>`;
+		html += `<p class="hint">Still to submit: ${pend.map((p) => esc(game.players[p].name)).join(", ")}</p></div>`;
+		return html;
+	}
+	if (inDraft()) return html + draftPanel(pend) + `</div>`;
+	if (inSetup()) return html + setupPanel(pend) + `</div>`;
+	if (inHiring()) return html + hiringPanel(pend) + `</div>`;
+	if (inConsolidation()) {
+		html += `<p class="hint">Consolidation, the end of the Kauwela: move units one moku into your own moku or an empty one (taking it), and give each waʻa one action (no sailing), to shore up your position before the Makahiki counts mana and income. Moku held by other players' units are off limits; players move in turn order, so an empty moku goes to whoever is first.</p>`;
+	}
+	if (game.replay) html += `<button class="link" data-act="pb-watch">Watch the last ${replayName()} again</button>`;
+	html += duelReviewPanel();
+	html += modePanel();
+	html += ordersList(true);
+	if (inKauwela()) html += standingPanel();
+	const errors = planErrors();
+	if (errors.length) html += `<div class="errors">${errors.map((e) => `<p>${esc(e)}</p>`).join("")}</div>`;
+	if (alertBox) {
+		html += `<div class="errors"><p>${esc(alertBox)}</p></div>`;
+		alertBox = null;
+	}
+	html += `<button class="primary" data-act="review" ${errors.length || mode.kind !== "idle" ? "disabled" : ""}>Review and submit…</button>`;
+	html += `<p class="hint">Still to submit: ${pend.map((p) => esc(game.players[p].name)).join(", ")}</p></div>`;
+	return html;
+}
+
+function modePanel(): string {
+	if (mode.kind === "path") {
+		const left = mode.limit - mode.path.length;
+		const route = [moku(mode.from).name, ...mode.path.map((m) => moku(m).name)].join(" → ");
+		const what = mode.fromLanding ? `Marching on after landing at ${moku(mode.from).name}` : `Moving ${tally(mode.units.map((id) => game.units[id]))}`;
+		let html = `<div class="mode"><p><b>${what}</b></p><p>${route}</p>
+			<p class="hint">Click a highlighted moku (${left} move${left === 1 ? "" : "s"} left).${mode.fromLanding ? " Marching into enemy-held moku needs attacks to spare: the landing used one if it was opposed." : ""}</p>`;
+		if (mode.fromLanding) return html + `<div class="buttons"><button data-act="path-done" ${mode.path.length ? "" : "disabled"}>Done</button> <button data-act="cancel">Cancel</button></div></div>`;
+		// an aliʻi gathers up units on its way
+		const here = mode.path[mode.path.length - 1];
+		const withAlii = mode.units.some((id) => game.units[id]?.type === "alii");
+		if (withAlii && here && left > 0) {
+			const marching = mode.units;
+			const pool = landMovable(here).filter((u) => !marching.includes(u.id));
+			if (pool.length) html += `<p><b>Gather units in ${moku(here).name}</b> to march on with the aliʻi:</p>${counterRows(pool)}<button data-act="path-join" ${pickedUnits(pool).length ? "" : "disabled"}>Add to the march</button>`;
+		}
+		return html + `<div class="buttons"><button data-act="path-done" ${mode.path.length ? "" : "disabled"}>Done</button> <button data-act="cancel">Cancel</button></div></div>`;
+	}
+	if (mode.kind === "waaTarget") {
+		const what = { move: "a sea zone to sail to", beach: "a moku to beach at", embark: "a moku to take units from", land: "a moku to put units ashore" }[mode.op];
+		return `<div class="mode"><p class="hint">Click ${what} (highlighted).</p><button data-act="cancel">Cancel</button></div>`;
+	}
+	if (mode.kind === "waaUnits") {
+		const pool = waaUnitPool(mode.waa, mode.op, mode.moku);
+		const verb = mode.op === "embark" ? `Take aboard from ${moku(mode.moku).name}` : `Put ashore at ${moku(mode.moku).name}`;
+		if (pool.length === 0) return `<div class="mode"><p>No units available.</p><button data-act="cancel">Back</button></div>`;
+		return `<div class="mode"><p><b>${verb}</b></p>${counterRows(pool)}
+			<button data-act="units-confirm">Confirm</button> <button data-act="cancel">Cancel</button></div>`;
+	}
+	if (selectedWaa) return waaPanel(selectedWaa);
+	if (selectedMoku && region(selectedMoku).kind === "sea") {
+		const r = region(selectedMoku);
+		return `<p class="hint">${r.name}: ${r.kind === "sea" && r.channel ? "a channel (no naval combat)" : "coastal waters"}. Click one of your waʻa to sail it here.</p>`;
+	}
+	if (selectedMoku) {
+		const pool = landMovable(selectedMoku);
+		if (pool.length === 0) return `<p class="hint">${moku(selectedMoku).name}: none of your units can move from here.</p>${inKauwela() && game.owner[selectedMoku] === planner ? mokuDefencePanel(selectedMoku) : ""}`;
+		const verb = inKauwela() ? "Move by land" : "Consolidate";
+		const ready = pickedUnits(pool).length > 0;
+		const defence = inKauwela() ? mokuDefencePanel(selectedMoku) : "";
+		return `<div class="mode"><p><b>${verb} from ${moku(selectedMoku).name}</b></p>${counterRows(pool)}
+			<button data-act="land-start" ${ready ? "" : "disabled"}>${inKauwela() ? "Choose route…" : "Choose destination…"}</button>
+			${ready ? `<p class="hint">…or click a highlighted neighbouring moku to send them there.</p>` : ""}</div>${defence}`;
+	}
+	return inKauwela()
+		? `<p class="hint">Click one of your moku to move units by land, or one of your waʻa to give it orders. Scroll to zoom, drag to pan.</p>`
+		: `<p class="hint">Click one of your moku to move units from it, or one of your waʻa to give it an action.</p>`;
+}
+
+const INVADED_LABEL: Record<InvadedResponse, string> = { "free-attack": "Free attack as they land (−1 mana if your aliʻi takes it)", hold: "Hold and fight", retreat: "Withdraw before they land (no battle)" };
+const NAVAL_LABEL: Record<NavalStance, string> = { engage: "Engage", avoid: "Avoid battle", "if-stronger": "Engage only if stronger" };
+
+function select(act: string, attrs: string, options: [string, string][], current: string): string {
+	return `<select data-change="${act}" ${attrs}>${options.map(([v, l]) => `<option value="${v}" ${v === current ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+}
+
+// What this moku's defenders do if enemies land, overriding the standing orders
+function mokuDefencePanel(mokuId: RegionId): string {
+	const o = draft().moku?.[mokuId] ?? {};
+	const def = standing().invaded;
+	const opts: [string, string][] = [["", `Standing order (${INVADED_LABEL[def].toLowerCase()})`], ...Object.entries(INVADED_LABEL)];
+	let html = `<div class="mode"><p><b>If enemies land in ${moku(mokuId).name}</b></p>${select("set-moku", `data-moku="${mokuId}" data-field="invaded"`, opts, o.invaded ?? "")}`;
+	const neighbours = landNeighbours(mokuId);
+	const rOpts: [string, string][] = [["", "Best available"], ...neighbours.map((n) => [n, moku(n).name] as [string, string])];
+	if (moku(mokuId).beaches.length) rOpts.push(["sea", "Their waʻa, out to sea"]);
+	html += `<p class="hint">If they withdraw (ahead of a landing, or after honouring a lost single combat), they go to:</p>${select("set-moku", `data-moku="${mokuId}" data-field="retreatTo"`, rOpts, o.retreatTo ?? "")}</div>`;
+	return html;
+}
+
+const CHALLENGE_LABEL: Record<DuelChallenge, string> = {
+	never: "Never",
+	champion: "Yes, with our best champion (never the aliʻi)",
+	alii: "Yes: our aliʻi if theirs is there, otherwise our best champion",
+};
+
+// Champions' single combat: possible in battles of 20 or more units (8 or more on the weaker side)
+function duelSettings(s: StandingOrders): string {
+	return `<p class="label">Single combat (battles of 20+ units, 8+ on the weaker side):</p>
+		<label>Challenge before battle ${select("set-standing", `data-field="challenge"`, Object.entries(CHALLENGE_LABEL), s.challenge ?? "never")}</label>
+		<label>If challenged by a champion ${select("set-standing", `data-field="acceptChallenge"`, [["yes", "Accept"], ["no", "Decline (−1 mana if we're stronger)"]], s.acceptChallenge === false ? "no" : "yes")}</label>
+		<p class="hint">A challenge from their aliʻi to ours is always accepted. Honouring a lost duel means withdrawing (defending) or calling off the attack (attacking).</p>
+		<label>If our champion loses ${select("set-standing", `data-field="honourDuel"`, [["yes", "Honour it"], ["no", "Fight on (−1 mana defending, −2 attacking)"]], s.honourDuel === false ? "no" : "yes")}</label>`;
+}
+
+// From round 2 aliʻi can be attacked: a one-time prompt to look at the single-combat orders
+function duelReviewPanel(): string {
+	if (!inKauwela() || game.round < 2 || standing().duelReviewed) return "";
+	return `<div class="mode review-duel"><p><b>Aliʻi can now be attacked directly</b></p>
+		<p class="hint">Before a big battle, either side may challenge the other to single combat between champions. Check how your forces will answer.</p>
+		${duelSettings(standing())}
+		<button data-act="duel-reviewed">These are right</button></div>`;
+}
+
+function standingPanel(): string {
+	const s = standing();
+	const order = s.casualtyOrder;
+	let html = `<details class="standing" ${standingOpen ? "open" : ""}><summary>Standing orders</summary>
+		<p class="hint">How your forces behave in battle. Kept from round to round; individual moku and waʻa can override them.</p>
+		<label>When enemies land in your moku ${select("set-standing", `data-field="invaded"`, Object.entries(INVADED_LABEL), s.invaded)}</label>
+		<p class="hint">Once a battle begins there is no retreat: on land it is fought to the end; at sea, for up to three rounds.</p>
+		<label>At sea ${select("set-standing", `data-field="navalStance"`, Object.entries(NAVAL_LABEL), s.navalStance)}</label>
+		${duelSettings(s)}
+		<p class="label">Casualties, first to fall at the top:</p><ol class="casualties">`;
+	order.forEach((t, i) => {
+		html += `<li>${UNIT_STATS[t].name}<span><button class="x" data-act="casualty-move" data-i="${i}" data-delta="-1" ${i === 0 ? "disabled" : ""}>▲</button><button class="x" data-act="casualty-move" data-i="${i}" data-delta="1" ${i === order.length - 1 ? "disabled" : ""}>▼</button></span></li>`;
+	});
+	return html + `</ol></details>`;
+}
+
+function waaPanel(waaId: WaaId): string {
+	const actual = game.waa[waaId];
+	if (!actual) return "";
+	if (actual.owner !== planner) return `<p class="hint">${esc(actual.name)} belongs to ${esc(game.players[actual.owner].name)}.</p>`;
+	const after = navalPreview();
+	const w = after.waa[waaId];
+	let html = `<div class="mode"><p><b>Waʻa ${esc(actual.name)}</b> (${WAA_STATS[actual.type].name})</p>`;
+	if (!w) return html + `<p>Scuttled.</p></div>`;
+	const where = w.position.state === "beached" ? `beached at ${moku(w.position.moku).name}` : `at sea in ${region(w.position.sea).name}`;
+	const cargo = unitsOnWaa(after, waaId);
+	html += `<p>Ends ${where}. Aboard: ${cargo.length ? tally(cargo) : "none"} (${cargo.length}/${WAA_STATS[w.type].capacity}).</p>`;
+	const moves = waaMovesPlanned(waaId);
+	const fleet = inKauwela() ? new Set(preview({ waa: draft().waa, land: [] }).fleet ?? []) : new Set<WaaId>();
+	const range = inKauwela() ? waaRange(after, w, fleet) : 0;
+	const acts = waaActionsPlanned(waaId);
+	const limit = inKauwela() ? waaActionLimit(after, w, fleet) : 1;
+	const full = acts >= limit;
+	html += inKauwela() ? `<p>Actions: ${acts} of ${limit} · Sea moves: ${moves} of ${range}</p>` : `<p>Makahiki: one action, no sailing (${acts} of 1 used)</p>`;
+	html += `<p class="hint">${full ? "No actions left; it can still sail if it has moves." : "Add the next step:"}</p><div class="buttons">`;
+	const b = (op: string, label: string, enabled = true) => `<button data-act="waa" data-op="${op}" ${enabled ? "" : "disabled"}>${label}</button>`;
+	if (w.position.state === "beached") {
+		html += b("launch", "Launch", !full);
+		html += b("embark", "Take units aboard", true); // free while beached: part of launching
+		if (cargo.length) html += b("land", "Put units ashore", !full);
+		if (!cargo.length) html += b("scuttle", "Scuttle", !full);
+	} else {
+		if (inKauwela()) html += b("move", "Sail…", moves < range);
+		html += b("beach", "Beach…", !full);
+		html += b("embark", "Take units aboard…", !full);
+		if (cargo.length) html += b("land", "Put units ashore…", !full);
+	}
+	html += `</div>`;
+	if (inKauwela()) {
+		const cur = draft().waaStance?.[waaId] ?? "";
+		const opts: [string, string][] = [["", `Standing order (${NAVAL_LABEL[standing().navalStance].toLowerCase()})`], ...Object.entries(NAVAL_LABEL)];
+		html += `<p class="label">If it meets enemy waʻa:</p>${select("set-waa-stance", `data-waa="${waaId}"`, opts, cur)}`;
+	}
+	return html + `</div>`;
+}
+
+function ordersList(editable: boolean): string {
+	const items: string[] = [];
+	const x = (act: string, extra: string, title: string) => (editable ? ` <button class="x" data-act="${act}" ${extra} title="${title}">✕</button>` : "");
+	draft().land.forEach((m, i) => {
+		const est = inKauwela() ? m.path.map((t) => estimateText(m.units.map((id) => game.units[id]).filter(Boolean), t, false)).join("") : "";
+		items.push(`<li>${describeLandMove(m)}${x("rm-land", `data-i="${i}"`, "Remove")}${est}</li>`);
+	});
+	for (const [waaId, actions] of Object.entries(draft().waa)) {
+		const w = game.waa[waaId];
+		const steps = actions.map((a, i) => {
+			let est = "";
+			if (inKauwela() && a.type === "land") {
+				est = estimateText(a.units.map((id) => game.units[id]).filter(Boolean), a.moku, true);
+				if (editable) est += inlandButton(a.units, a.moku);
+			}
+			if (inKauwela() && a.type === "beach" && unitsInMoku(game, a.moku).some((u) => u.owner !== planner)) {
+				// beaching on an enemy-held shore lands everyone aboard at that point in the plan
+				const before = preview({ waa: { [waaId]: actions.slice(0, i) }, land: [] }).state;
+				const aboard = unitsOnWaa(before, waaId);
+				est = aboard.length
+					? `<div class="hint">Enemy-held: everyone aboard lands and fights.</div>` + estimateText(aboard, a.moku, true) + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "")
+					: `<div class="estimate bad">Enemy-held shore: an empty waʻa won't beach here.</div>`;
+			}
+			return `<li>${describeAction(a)}${x("rm-waa-action", `data-waa="${waaId}" data-i="${i}"`, "Remove this and later steps")}${est}</li>`;
+		}).join("");
+		items.push(`<li>Waʻa ${esc(w?.name ?? waaId)}<ol class="steps">${steps}</ol></li>`);
+	}
+	if (!items.length) return `<h3>Orders</h3><p class="hint">No orders. Units without orders stay put.</p>`;
+	return `<h3>Orders</h3><ul class="orders">${items.join("")}</ul>`;
+}
+
+// Units that land can march on, if they have land moves (and attacks, for enemy-held moku)
+function inlandButton(unitIds: UnitId[], at: RegionId): string {
+	if (planner === null || !inKauwela()) return "";
+	if (draft().land.some((m) => m.fromLanding === at)) return "";
+	return ` <button class="link" data-act="inland" data-moku="${at}" data-units="${unitIds.join(",")}">March on from here…</button>`;
+}
+
+// What the player hasn't given orders to, so they can spot anything forgotten
+function idleForces(): string {
+	if (planner === null) return "";
+	const busy = new Set<UnitId>();
+	const busyWaa = new Set<WaaId>();
+	draft().land.forEach((m) => m.units.forEach((id) => busy.add(id)));
+	for (const [waaId, actions] of Object.entries(draft().waa)) {
+		busyWaa.add(waaId);
+		for (const a of actions) if (a.type === "embark" || a.type === "land") a.units.forEach((id) => busy.add(id));
+	}
+	const byMoku = new Map<RegionId, Unit[]>();
+	for (const u of Object.values(game.units)) {
+		if (u.owner !== planner || busy.has(u.id) || u.location.at !== "moku") continue;
+		byMoku.set(u.location.moku, [...(byMoku.get(u.location.moku) ?? []), u]);
+	}
+	const lines = [...byMoku].map(([m, us]) => `<li>${moku(m).name}: ${tally(us)}</li>`);
+	const idleWaa = Object.values(game.waa).filter((w) => w.owner === planner && !busyWaa.has(w.id));
+	for (const w of idleWaa) {
+		const where = w.position.state === "beached" ? `beached at ${moku(w.position.moku).name}` : `at sea in ${region(w.position.sea).name}`;
+		lines.push(`<li>Waʻa ${esc(w.name)}, ${where}</li>`);
+	}
+	if (!lines.length) return `<p class="hint">Every unit and waʻa has orders.</p>`;
+	return `<h3>Staying put (no orders)</h3><ul class="idle">${lines.join("")}</ul>`;
+}
+
+function reviewDialog(): string {
+	if (planner === null) return "";
+	const me = game.players[planner];
+	const what = inDraft() ? "ranked moku" : inSetup() ? "starting units" : inKauwela() ? "Kauwela orders" : inConsolidation() ? "Makahiki consolidation" : "hiring and placement";
+	return `<div class="dialog" role="dialog" aria-modal="true">
+		<h2>Submit ${esc(me.name)}'s ${what}?</h2>
+		<p class="hint">Check everything is here. You can withdraw and edit later only while other players are still planning.</p>
+		${inDraft() ? draftList(false) : inSetup() ? setupList(false) : inHiring() ? promotionPanel(planner, false) + placementList(false) : ordersList(false) + idleForces()}
+		<div class="dialog-buttons">
+			<button data-act="review-cancel">Keep editing</button>
+			<button class="primary" data-act="review-submit">Submit</button>
+		</div>
+	</div>`;
+}
+
+// ---------- Makahiki: mana report, hiring and placement ----------
+
+function replayName(): string {
+	const t = game.replay?.title ?? "";
+	return t.startsWith("Kauwela") ? "Kauwela" : t.startsWith("Consolidation") ? "consolidation and mana" : "Makahiki placement";
+}
+
+// A player without an aliʻi: choose who takes command at the end of the Makahiki, or wait a round
+function promotionPanel(pid: PlayerId, editable: boolean): string {
+	const promo = promotionFor(game, pid);
+	if (!promo) return "";
+	const want = planner === pid ? hDraft().promote : undefined;
+	if (!editable) {
+		const what = want === "wait" ? "Waiting a round: the new aliʻi needs more training." : want ? `New aliʻi: your ${esc(describeCandidate(game, game.units[want]))}.` : "No new aliʻi chosen.";
+		return `<div class="mode"><p><b>A new aliʻi</b></p><p>${what}</p></div>`;
+	}
+	const opts: [string, string][] = [["", "— choose —"], ...promo.units.map((id) => [id, describeCandidate(game, game.units[id])] as [string, string])];
+	if (promo.canDefer) opts.push(["wait", "Not yet: wait a round (the new aliʻi needs more training)"]);
+	const hint = promo.canDefer
+		? "Any of these can take command, wherever they are. They take over at the end of the Makahiki, and your mana starts again at 0 with them. You may wait one round if there's nowhere safe yet."
+		: "You waited last round, so you must choose now. They take over at the end of the Makahiki, and your mana starts again at 0 with them.";
+	return `<div class="mode"><p><b>Choose your new aliʻi</b></p><p class="hint">${hint}</p>${select("set-promote", "", opts, want ?? "")}</div>`;
+}
+
+const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
+const waaName = (t: WaaType) => WAA_STATS[t].name;
+const typeName = (t: UnitType | WaaType) => (t === "waa" || t === "peleleu" ? waaName(t) : UNIT_STATS[t].name);
+
+function manaReport(pid: PlayerId): string {
+	const r = game.makahiki?.round === game.round ? game.makahiki.reports[pid] : undefined;
+	if (!r) return "";
+	let html = `<div class="mana-report"><p class="mana-head">Mana ${r.before} → ${r.before + r.change} <span class="${r.change < 0 ? "down" : r.change > 0 ? "up" : ""}">(${signed(r.change)})</span>${r.newAlii && r.promotion ? ` <span class="stat">· 0 with the new aliʻi</span>` : ""}</p>`;
+	if (r.lines.length) html += `<ul class="mana-lines">${r.lines.map((l) => `<li><span>${esc(l.label)}</span><span class="${l.change < 0 ? "down" : "up"}">${signed(l.change)}</span></li>`).join("")}</ul>`;
+	else html += `<p class="hint">Nothing changed your mana this round.</p>`;
+	if (r.effects.length) html += `<ul class="mana-effects">${r.effects.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`;
+	const i = r.income;
+	const parts = [`${i.moku} from moku`];
+	if (i.level) parts.push(`+${i.level} for mana level`);
+	if (i.drop) parts.push(`−${i.drop} for the drop in mana`);
+	html += `<p class="income">Puaʻa: ${parts.join(" ")} = <b>${i.total}</b></p>`;
+	if (r.ateThePig) html += `<p class="pig">🐖 A single puaʻa, and nothing costs one. ${esc(game.players[pid].name)}'s aliʻi eats the pig.</p>`;
+	return html + `</div>`;
+}
+
+function hiringPanel(pend: PlayerId[]): string {
+	const pid = planner!;
+	const me = game.players[pid];
+	let html = manaReport(pid) + promotionPanel(pid, true);
+	const d = hDraft();
+	const owned = mokuOwnedBy(game, pid);
+	if (!owned.length) {
+		html += `<p>${esc(me.name)} holds no moku, so has nowhere to raise new forces this Makahiki.</p>`;
+		if (promotionFor(game, pid)) {
+			const errors = validateHiring(game, pid, d);
+			if (errors.length) html += `<div class="errors">${errors.map((e) => `<p>${esc(e)}</p>`).join("")}</div>`;
+			html += `<button class="primary" data-act="review" ${errors.length ? "disabled" : ""}>Review and submit…</button>`;
+		}
+		return html;
+	}
+	// hiring
+	if (canHire(game, pid)) {
+		const left = me.puaa - hireCost(d.hire);
+		html += `<h3>Hire <span class="puaa ${left ? "" : "spent"}">${left} of ${me.puaa} puaʻa left</span></h3><div class="picker">`;
+		for (const t of [...HIREABLE_UNITS, "waa", "peleleu"] as (UnitType | WaaType)[]) {
+			const n = d.hire[t] ?? 0;
+			const c = costOf(t);
+			html += `<div class="pick-row hire-row"><span>${typeName(t)} <span class="stat">${c}</span></span>
+				<button data-act="hire" data-type="${t}" data-delta="-1" ${n === 0 ? "disabled" : ""}>−</button>
+				<span class="n">${n}</span>
+				<button data-act="hire" data-type="${t}" data-delta="1" ${c > left ? "disabled" : ""}>+</button></div>`;
+		}
+		html += `</div>`;
+		if (left === 1) html += `<p class="hint">One puaʻa left over: swap a pololū for a pīkoi to spend it exactly.</p>`;
+	} else if (me.puaa === 0) html += `<p class="hint">No puaʻa to spend this Makahiki.</p>`;
+	// placing
+	const g = grantFor(game, pid);
+	if (g.units.length || g.waa.length || g.trainingGround) {
+		const gifts = [...g.units.map((t) => UNIT_STATS[t].name), ...g.waa.map(waaName), ...(g.trainingGround ? ["a lua training ground"] : [])];
+		html += `<p class="gift">From your mana: ${gifts.join(", ")}</p>`;
+	}
+	html += placeModePanel();
+	html += placementList(true);
+	const errors = validateHiring(game, pid, d);
+	if (errors.length) html += `<div class="errors">${errors.map((e) => `<p>${esc(e)}</p>`).join("")}</div>`;
+	if (alertBox) {
+		html += `<div class="errors"><p>${esc(alertBox)}</p></div>`;
+		alertBox = null;
+	}
+	html += `<button class="primary" data-act="review" ${errors.length || mode.kind !== "idle" ? "disabled" : ""}>Review and submit…</button>`;
+	html += `<p class="hint">Still to submit: ${pend.map((p) => esc(game.players[p].name)).join(", ")}</p>`;
+	return html;
+}
+
+function placeModePanel(): string {
+	const left = unplaced();
+	const counts = new Map<string, number>();
+	for (const t of left.units) counts.set(`unit:${t}`, (counts.get(`unit:${t}`) ?? 0) + 1);
+	for (const t of left.waa) counts.set(`waa:${t}`, (counts.get(`waa:${t}`) ?? 0) + 1);
+	if (mode.kind === "place" && (mode.what === "unit" || mode.what === "waa" || mode.what === "ground")) {
+		const what = mode.what === "ground" ? "the lua training ground" : typeName(mode.type);
+		let where = "one of your moku (highlighted)";
+		if (mode.what === "waa") {
+			where = mode.moku
+				? `the sea zone of the beach you want at ${moku(mode.moku).name} (${moku(mode.moku).beaches.map((b) => region(b.sea).name).join(" or ")}), or another coastal moku`
+				: "one of your coastal moku. If it has more than one beach, you'll then click the sea zone of the beach you want";
+		}
+		const n = mode.what === "ground" ? 1 : counts.get(`${mode.what}:${mode.type}`) ?? 0;
+		const spread = mode.what === "unit" ? " New units go one to a moku before any moku gets a second." : "";
+		return `<div class="mode"><p><b>Placing ${what}${n > 1 ? ` (${n} to go)` : ""}</b></p><p class="hint">Click ${where}.${spread}</p><button data-act="cancel">Done</button></div>`;
+	}
+	if (!counts.size && !left.ground) return "";
+	let html = `<h3>To place</h3><div class="buttons">`;
+	for (const [key, n] of counts) {
+		const [what, type] = key.split(":");
+		html += `<button data-act="place" data-what="${what}" data-type="${type}">${typeName(type as UnitType)}${n > 1 ? ` ×${n}` : ""}</button>`;
+	}
+	if (left.ground) html += `<button data-act="place" data-what="ground">Lua training ground</button>`;
+	html += `</div>`;
+	if (counts.size) html += `<button class="link" data-act="place-rest">Place the rest for me (spread out)</button>`;
+	return html;
+}
+
+function placementList(editable: boolean): string {
+	if (planner === null) return "";
+	const d = hDraft();
+	const items: string[] = [];
+	const x = (what: string, i: number) => (editable ? ` <button class="x" data-act="rm-place" data-what="${what}" data-i="${i}" title="Remove">✕</button>` : "");
+	const hired = Object.entries(d.hire).filter(([, n]) => n).map(([t, n]) => `${typeName(t as UnitType)}${n! > 1 ? ` ×${n}` : ""}`);
+	// group unit placements by moku for reading; removal needs each one's index
+	const byMoku = new Map<RegionId, { type: UnitType; i: number }[]>();
+	d.units.forEach((u, i) => byMoku.set(u.moku, [...(byMoku.get(u.moku) ?? []), { type: u.type, i }]));
+	for (const [m, list] of byMoku) {
+		items.push(`<li>${moku(m).name}: ${list.map((u) => `${UNIT_STATS[u.type].name}${x("unit", u.i)}`).join(", ")}</li>`);
+	}
+	d.waa.forEach((w, i) => {
+		const beaches = moku(w.moku).beaches;
+		const where = beaches.length > 1 && editable
+			? select("set-waa-beach", `data-i="${i}"`, beaches.map((b) => [b.sea, `beach on ${region(b.sea).name}`]), w.sea)
+			: `beach on ${region(w.sea).name}`;
+		items.push(`<li>${waaName(w.type)} at ${moku(w.moku).name}, ${where}${x("waa", i)}</li>`);
+	});
+	if (d.trainingGround) items.push(`<li>Lua training ground in ${moku(d.trainingGround).name}${x("ground", 0)}</li>`);
+	let html = hired.length ? `<p>Hiring: ${hired.join(", ")} (${hireCost(d.hire)} puaʻa)</p>` : "";
+	html += items.length ? `<h3>Placed</h3><ul class="orders">${items.join("")}</ul>` : editable ? "" : `<p class="hint">Nothing to place.</p>`;
+	return html;
+}
+
+function gameOverPanel(): string {
+	if (game.phase.name !== "over") return "";
+	const w = game.phase.winner;
+	let html = `<div class="panel over">`;
+	html += w === null ? `<h2>The game ends with no one left.</h2>` : `<h2 style="color:${game.players[w].colour}">🏆 ${esc(game.players[w].name)} wins</h2>`;
+	const standings = game.players.slice().sort((a, b) => mokuOwnedBy(game, b.id).length - mokuOwnedBy(game, a.id).length);
+	html += `<ol>${standings.map((p) => `<li>${esc(p.name)} <span class="stat">${mokuOwnedBy(game, p.id).length} moku · mana ${p.mana}${p.eliminated ? " · out" : ""}</span></li>`).join("")}</ol>`;
+	if (game.replay) html += `<button class="link" data-act="pb-watch">Watch the last Makahiki again</button>`;
+	return html + `<button class="primary" data-act="new-game">New game</button></div>`;
+}
+
+// ---------- setup: hand-over screen, ranking moku, starting units, new game ----------
+
+function handoverPanel(): string {
+	const pid = handover!;
+	const p = game.players[pid];
+	const what = inDraft() ? "rank the moku they want" : inSetup() ? "place their starting units"
+		: inKauwela() ? "give their Kauwela orders" : inConsolidation() ? "make their consolidation moves" : "hire and place new units";
+	const done = isSubmitted(pid);
+	const lead = done
+		? `${esc(p.name)} has submitted. Their orders can be looked at, or withdrawn and changed, only by ${esc(p.name)}.`
+		: `It's ${esc(p.name)}'s turn to ${what}. Everyone else, look away: each player's orders stay hidden until all are in.`;
+	return `<div class="panel handover"><h2 style="color:${p.colour}">Pass to ${esc(p.name)}</h2>
+		<p>${lead}</p>
+		<button class="primary" data-act="handover-ok">I'm ${esc(p.name)}: show my ${done ? "submitted orders" : "orders"}</button></div>`;
+}
+
+function snakeText(): string {
+	const names = game.turnOrder.map((p) => esc(game.players[p].name));
+	return `${names.join(", ")}, then back: ${names.slice().reverse().join(", ")}, and so on`;
+}
+
+function draftPanel(pend: PlayerId[]): string {
+	const list = dDraft();
+	const min = draftMinimum(game);
+	let html = `<p class="hint">Click the moku you want on the map, best first; click one again to take it off the list. You'll get ${draftShare(game)} moku; rank at least ${min}. Niʻihau and Kahoʻolawe always start empty.</p>
+		<p class="hint">Moku are dealt in snake order (${snakeText()}). On each turn you take the highest moku on your list that is still free. If your list runs out, you get the free moku bordering most of yours.</p>`;
+	html += `<p><b>${list.length} ranked</b>${list.length < min ? ` <span class="stat">· ${min - list.length} more needed</span>` : ""}</p>`;
+	html += draftList(true);
+	if (list.length) html += `<button class="link" data-act="rank-clear">Clear the list</button>`;
+	const error = list.length >= min ? validateDraft(game, planner!, list) : null;
+	if (error) html += `<div class="errors"><p>${esc(error)}</p></div>`;
+	if (alertBox) {
+		html += `<div class="errors"><p>${esc(alertBox)}</p></div>`;
+		alertBox = null;
+	}
+	html += `<button class="primary" data-act="review" ${list.length < min || error ? "disabled" : ""}>Review and submit…</button>`;
+	html += `<p class="hint">Still to submit: ${pend.map((p) => esc(game.players[p].name)).join(", ")}</p>`;
+	return html;
+}
+
+function draftList(editable: boolean): string {
+	const list = planner !== null && game.phase.name === "draft" && isSubmitted(planner) ? game.phase.submitted[planner] ?? [] : dDraft();
+	if (!list.length) return editable ? "" : `<p class="hint">No moku ranked.</p>`;
+	const items = list.map((m, i) => {
+		const btns = editable
+			? ` <span class="rank-btns"><button class="x" data-act="rank-move" data-i="${i}" data-delta="-1" ${i === 0 ? "disabled" : ""} title="Up">▲</button><button class="x" data-act="rank-move" data-i="${i}" data-delta="1" ${i === list.length - 1 ? "disabled" : ""} title="Down">▼</button><button class="x" data-act="rank-rm" data-i="${i}" title="Remove">✕</button></span>`
+			: "";
+		return `<li>${moku(m).name} <span class="stat">${moku(m).island}</span>${btns}</li>`;
+	});
+	return `<ol class="ranked">${items.join("")}</ol>`;
+}
+
+function setupPanel(pend: PlayerId[]): string {
+	const pid = planner!;
+	const d = sDraft();
+	let html = "";
+	const mine = game.draft?.picks.filter((p) => p.player === pid);
+	if (mine?.length) {
+		html += `<p class="hint">Your moku: ${mine.map((p) => `${moku(p.moku).name} (${p.choice ? `choice ${p.choice}` : "by neighbours"})`).join(", ")}.</p>`;
+	}
+	html += `<p class="hint">Each of your moku has a pololū. Place 4 more pololū and 2 pīkoi in your moku, no more than ${SETUP_MAX_EXTRA_PER_MOKU} of these in any one moku. Then place your aliʻi with its escort (a maʻa and a koa) and its waʻa, in any of your moku.</p>`;
+	if (mode.kind === "place" && (mode.what === "setup" || mode.what === "alii")) {
+		const left = setupUnplaced();
+		const what = mode.what === "setup" ? UNIT_STATS[mode.type].name : "your aliʻi, escort and waʻa";
+		const n = mode.what === "setup" ? left.filter((t) => t === (mode as { type: UnitType }).type).length : 1;
+		const where = mode.what === "setup"
+			? `one of your moku (highlighted): no more than ${SETUP_MAX_EXTRA_PER_MOKU} extra units in any one`
+			: mode.moku
+				? `the sea zone of the beach for its waʻa at ${moku(mode.moku).name} (${moku(mode.moku).beaches.map((b) => region(b.sea).name).join(" or ")}), or another of your moku`
+				: "one of your moku. If it has more than one beach, you'll then click the sea zone of the beach for its waʻa";
+		html += `<div class="mode"><p><b>Placing ${what}${n > 1 ? ` (${n} to go)` : ""}</b></p><p class="hint">Click ${where}.</p><button data-act="cancel">Done</button></div>`;
+	} else {
+		const left = setupUnplaced();
+		const counts = new Map<UnitType, number>();
+		for (const t of left) counts.set(t, (counts.get(t) ?? 0) + 1);
+		if (counts.size || !d.aliiMoku) {
+			html += `<h3>To place</h3><div class="buttons">`;
+			for (const [t, n] of counts) html += `<button data-act="setup-place" data-type="${t}">${UNIT_STATS[t].name}${n > 1 ? ` ×${n}` : ""}</button>`;
+			if (!d.aliiMoku) html += `<button data-act="setup-alii">Aliʻi, escort and waʻa</button>`;
+			html += `</div><button class="link" data-act="setup-rest">Place the rest for me (spread out)</button>`;
+		}
+	}
+	html += setupList(true);
+	const errors = setupErrors();
+	const blocking = errors.filter((e) => !e.startsWith("Still to place"));
+	if (blocking.length) html += `<div class="errors">${blocking.map((e) => `<p>${esc(e)}</p>`).join("")}</div>`;
+	if (alertBox) {
+		html += `<div class="errors"><p>${esc(alertBox)}</p></div>`;
+		alertBox = null;
+	}
+	html += `<button class="primary" data-act="review" ${errors.length || mode.kind !== "idle" ? "disabled" : ""}>Review and submit…</button>`;
+	html += `<p class="hint">Still to submit: ${pend.map((p) => esc(game.players[p].name)).join(", ")}</p>`;
+	return html;
+}
+
+function setupList(editable: boolean): string {
+	if (planner === null) return "";
+	const submitted = game.phase.name === "setup" ? game.phase.submitted[planner] : undefined;
+	const d: SetupDraft = submitted ?? sDraft();
+	const x = (act: string, i?: number) => (editable ? ` <button class="x" data-act="${act}" ${i !== undefined ? `data-i="${i}"` : ""} title="Remove">✕</button>` : "");
+	const items: string[] = [];
+	const byMoku = new Map<RegionId, { type: UnitType; i: number }[]>();
+	d.placements.forEach((u, i) => byMoku.set(u.moku, [...(byMoku.get(u.moku) ?? []), { type: u.type, i }]));
+	for (const [m, list] of byMoku) items.push(`<li>${moku(m).name}: ${list.map((u) => `${UNIT_STATS[u.type].name}${x("setup-rm", u.i)}`).join(", ")}</li>`);
+	if (d.aliiMoku) {
+		const beaches = moku(d.aliiMoku).beaches;
+		const where = beaches.length > 1 && editable
+			? select("set-alii-beach", "", beaches.map((b) => [b.sea, `waʻa on the beach on ${region(b.sea).name}`]), d.aliiBeach ?? beaches[0].sea)
+			: `waʻa on the beach on ${region(d.aliiBeach ?? beaches[0].sea).name}`;
+		items.push(`<li>Aliʻi, ${countList(ALII_ESCORT)} at ${moku(d.aliiMoku).name}, ${where}${x("setup-rm-alii")}</li>`);
+	}
+	return items.length ? `<h3>Placed</h3><ul class="orders">${items.join("")}</ul>` : editable ? "" : `<p class="hint">Nothing placed.</p>`;
+}
+
+// Read the new-game screen's fields into ngForm (before a redraw replaces them)
+function readNewGameForm(): void {
+	const root = document.getElementById("modal")!;
+	const val = (sel: string) => root.querySelector<HTMLInputElement | HTMLSelectElement>(sel)?.value;
+	root.querySelectorAll<HTMLInputElement>(".ng-name").forEach((el) => (ngForm.names[Number(el.dataset.i)] = el.value));
+	root.querySelectorAll<HTMLSelectElement>(".ng-colour").forEach((el) => (ngForm.colours[Number(el.dataset.i)] = el.value));
+	ngForm.deal = (root.querySelector<HTMLInputElement>("input[name=ng-deal]:checked")?.value ?? ngForm.deal) as GameOptions["deal"];
+	ngForm.placement = (root.querySelector<HTMLInputElement>("input[name=ng-place]:checked")?.value ?? ngForm.placement) as GameOptions["placement"];
+	const priv = root.querySelector<HTMLInputElement>("#ng-privacy");
+	if (priv) ngForm.privacy = priv.checked;
+	ngForm.seed = val("#ng-seed") ?? ngForm.seed;
+}
+
+// The settings to start a game with, or what's wrong with them
+function newGameSettings(): NewGameSettings | string {
+	const n = ngForm.count;
+	const names = ngForm.names.slice(0, n).map((s) => s.trim());
+	const colours = ngForm.colours.slice(0, n);
+	if (names.some((s) => !s)) return "Every player needs a name.";
+	if (new Set(names.map((s) => s.toLowerCase())).size < n) return "Two players have the same name.";
+	if (new Set(colours).size < n) return "Two players have the same colour.";
+	const seedText = ngForm.seed.trim();
+	if (seedText && !/^\d+$/.test(seedText)) return "The seed must be a whole number (or left blank).";
+	return {
+		names,
+		colours,
+		options: { deal: ngForm.deal, placement: ngForm.placement, hotseatPrivacy: ngForm.privacy },
+		seed: seedText ? Number(seedText) : null,
+	};
+}
+
+function newGameDialog(): string {
+	const f = ngForm;
+	const count = select("ng-count", `id="ng-count"`, [2, 3, 4, 5, 6, 7].map((n) => [String(n), `${n} players`]), String(f.count));
+	let rows = "";
+	for (let i = 0; i < f.count; i++) {
+		const colours = PLAYER_COLOURS.map((c) => `<option value="${c}" ${c === f.colours[i] ? "selected" : ""}>${COLOUR_NAMES[c] ?? c}</option>`).join("");
+		rows += `<div class="ng-row"><span class="swatch" style="background:${f.colours[i]}"></span>
+			<input class="ng-name" data-i="${i}" value="${esc(f.names[i] ?? "")}" maxlength="20" aria-label="Player ${i + 1} name" />
+			<select class="ng-colour" data-i="${i}" data-change="ng-colour" aria-label="Player ${i + 1} colour">${colours}</select></div>`;
+	}
+	const radio = (name: string, value: string, current: string, label: string, hint: string) =>
+		`<label class="ng-choice"><input type="radio" name="${name}" value="${value}" ${value === current ? "checked" : ""} /> <span><b>${label}</b><br /><span class="hint">${hint}</span></span></label>`;
+	return `<div class="dialog newgame" role="dialog" aria-modal="true">
+		<h2>New game</h2>
+		<h3>Players</h3>
+		${count}
+		<div class="ng-players">${rows}</div>
+		<p class="hint">Turn order for the first round, and the order of a ranked deal, are set by dice.</p>
+		<h3>Moku</h3>
+		${radio("ng-deal", "random", f.deal, "Dealt at random", "As in the 4.2 rules.")}
+		${radio("ng-deal", "ranked", f.deal, "Chosen from ranked lists", "Each player ranks the moku they want; they're dealt in snake order.")}
+		<h3>Starting units</h3>
+		${radio("ng-place", "players", f.placement, "Placed by each player", "4 more pololū and 2 pīkoi (no more than 2 in a moku), then the aliʻi with its escort and waʻa.")}
+		${radio("ng-place", "random", f.placement, "Placed at random", "Quick start: straight into the first Kauwela.")}
+		<h3>Playing on one computer</h3>
+		<label class="ng-choice"><input type="checkbox" id="ng-privacy" ${f.privacy ? "checked" : ""} /> <span>Keep each player's orders secret<br /><span class="hint">A "pass to [name]" screen comes between players, in setup and every round. Turn it off to play every side yourself.</span></span></label>
+		<h3>Seed</h3>
+		<input id="ng-seed" value="${esc(f.seed)}" placeholder="random" inputmode="numeric" aria-label="Seed" />
+		<p class="hint">The same seed and choices give the same dice. Leave blank for a random game.</p>
+		${realGame ? `<p class="hint">Starting a new game replaces the one in progress. To keep that one, cancel and use "save to file" first.</p>` : ""}
+		${f.error ? `<div class="errors"><p>${esc(f.error)}</p></div>` : ""}
+		<div class="dialog-buttons">
+			<button data-act="load-file">Load a saved game…</button>
+			${realGame || quickStart ? `<button data-act="ng-cancel">Cancel</button>` : ""}
+			<button class="primary" data-act="ng-start">Start the game</button>
+		</div>
+	</div>`;
+}
+
+function mokuInfo(id: RegionId): string {
+	const r = region(id);
+	if (r.kind !== "moku") return `<h2>${r.name}</h2><p>${r.channel ? "Channel (no naval combat)" : "Coastal waters"}</p>`;
+	const owner = game.owner[r.id];
+	let html = `<h2>${r.name.includes(",") ? r.name : `${r.name}, ${r.island}`}</h2>`;
+	html += `<p>Income ${r.income} · ${owner === null ? "unclaimed" : "held by " + esc(game.players[owner].name)}</p>`;
+	const units = unitsInMoku(game, r.id);
+	if (!units.length) return html + `<p>No units</p>`;
+	const byOwner = new Map<PlayerId, Unit[]>();
+	for (const u of units) byOwner.set(u.owner, [...(byOwner.get(u.owner) ?? []), u]);
+	for (const [pid, us] of byOwner) {
+		html += `<p>${tally(us)}${pid === owner ? "" : ` (${esc(game.players[pid].name)})`}</p>`;
+	}
+	return html;
+}
+
+// ---------- wiring ----------
+
+function onClick(e: Event): void {
+	const b = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+	if (!b || (b as HTMLButtonElement).disabled) return;
+	handleAction(b.dataset.act!, b.dataset);
+}
+document.getElementById("side")!.addEventListener("click", onClick);
+// remember whether the standing orders section is open across redraws
+document.getElementById("side")!.addEventListener("toggle", (e) => {
+	const el = e.target as HTMLElement;
+	if (el.classList?.contains("standing")) standingOpen = (el as HTMLDetailsElement).open;
+}, true);
+document.getElementById("side")!.addEventListener("change", (e) => {
+	const el = e.target as HTMLSelectElement;
+	if (!el.dataset.change) return;
+	handleAction(el.dataset.change, { ...el.dataset, value: el.value });
+});
+document.getElementById("modal")!.addEventListener("click", onClick);
+document.getElementById("modal")!.addEventListener("change", (e) => {
+	const el = e.target as HTMLSelectElement;
+	if (!el.dataset.change) return; // names, seed and choices are read when the game starts
+	handleAction(el.dataset.change, { ...el.dataset, value: el.value });
+});
+document.addEventListener("keydown", (e) => {
+	if (e.key === "Escape") {
+		if (confirming) confirming = false;
+		else if (newGameOpen && quickStartDone()) newGameOpen = false;
+		mode = { kind: "idle" };
+		picks = {};
+		draw();
+	}
+});
+
+// The new-game screen can be closed once a real game has been started
+function quickStartDone(): boolean {
+	return quickStart || realGame;
+}
+
+// Pick up where the last game left off (not for quick-start links)
+if (!quickStart) {
+	let stored: string | null = null;
+	try {
+		stored = localStorage.getItem(SAVE_KEY);
+	} catch {
+		stored = null; // storage blocked: start afresh
+	}
+	const save = stored ? parseSave(stored) : null;
+	if (save && typeof save !== "string") {
+		applySave(save);
+		notice = `Welcome back: your game was saved automatically (${describeSave(save)}).`;
+	}
+}
+
+nextPlanner();
+draw();
+
+// For automated browser tests and debugging in the console
+(window as unknown as { aam: object }).aam = {
+	get game() { return game; },
+	get planner() { return planner; },
+	get playback() { return playback; },
+	// load a saved game state (testing)
+	load(s: GameState) { endPlayback(); game = upgradeState(s); kDrafts = {}; cDrafts = {}; hDrafts = {}; planner = pending()[0] ?? null; resetSelection(); draw(); },
+	setDraft(pid: PlayerId, o: KauwelaOrders) { (inKauwela() ? kDrafts : cDrafts)[pid] = o; planner = pid; draw(); },
+	setHiring(pid: PlayerId, o: HiringOrder) { hDrafts[pid] = o; planner = pid; draw(); },
+	setRanking(pid: PlayerId, list: RegionId[]) { dDrafts[pid] = list.slice(); planner = pid; handover = null; draw(); },
+};

@@ -1,0 +1,22 @@
+{
+	"name": "alii-ai-moku",
+	"version": "1.0.0",
+	"description": "Aliʻi Ai Moku, a strategy board game set in ancient Hawaiʻi",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"test": "vitest run",
+		"typecheck": "tsc --noEmit"
+	},
+	"keywords": [],
+	"author": "Kalani L. Chapman",
+	"license": "UNLICENSED",
+	"devDependencies": {
+		"@types/node": "^26.6.11",
+		"typescript": "^7.0.2",
+		"vite": "^8.4.1",
+		"vitest": "^5.1.2"
+	},
+	"type": "module",
+	"private": true
+}
