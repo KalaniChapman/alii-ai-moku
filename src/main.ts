@@ -295,7 +295,7 @@ function loadFromFile(): void {
 // Each game they start is recorded: setup choices, rounds reached, and whether it ended.
 // The copy opened from disk has no sign-in and keeps no records.
 
-const CONTACT_EMAIL = ""; // shown in the privacy note
+const CONTACT_EMAIL = "a7ii.ai.moku@gmail.com"; // shown in the privacy note
 const cloud = makeCloud();
 // development copies skip sign-in for quick-start test links
 const signInRequired = () => cloud !== null && cloud.email() === null && !(import.meta.env.DEV && quickStart);
