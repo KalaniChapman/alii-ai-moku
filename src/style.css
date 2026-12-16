@@ -263,3 +263,21 @@ button.danger { background: #b23b2e; border-color: #b23b2e; }
 table.usage { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 8px; }
 table.usage th, table.usage td { text-align: left; padding: 3px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.1); vertical-align: top; }
 table.usage th { color: var(--muted); font-weight: 600; }
+
+/* Online games */
+.newgame #ng-title, .newgame .ng-name, .newgame .ng-email, .lobby .lb-email, .join input { box-sizing: border-box; padding: 6px 8px; font: inherit; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(0, 0, 0, 0.25); color: inherit; }
+.newgame #ng-title, .join input { width: 100%; margin: 4px 0; }
+.ng-row.ng-who { margin: 0 0 6px 18px; }
+.ng-row.ng-who select { flex: 0 0 150px; width: 150px; }
+.ng-quiet label { display: block; margin: 6px 0; }
+.og-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; margin: 6px 0; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; }
+.og-row.mine { border-color: #3d9a63; }
+.og-turn { color: #7fd79f; font-weight: 600; }
+.lb-seat { border-bottom: 1px solid rgba(255, 255, 255, 0.1); padding: 4px 0 8px; }
+.lb-seat p { margin: 4px 0; }
+.lb-invite { display: flex; flex-wrap: wrap; gap: 6px; }
+.lb-invite input { flex: 1 1 140px; min-width: 0; }
+.dialog-buttons [data-act="og-list"] { margin-right: auto; }
+.online { margin-top: 12px; }
+.online p { margin: 6px 0; }
+.og-notify { display: block; margin: 8px 0; font-size: 13px; }

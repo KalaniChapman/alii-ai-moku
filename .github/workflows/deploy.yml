@@ -42,3 +42,28 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # The online game server (a Supabase Edge Function). Needs a repository secret,
+  # SUPABASE_ACCESS_TOKEN; without it this step is skipped and online games stay off.
+  server:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci && npm run build:server
+      - if: env.SUPABASE_ACCESS_TOKEN != ''
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - if: env.SUPABASE_ACCESS_TOKEN != ''
+        run: supabase functions deploy game --project-ref wjsynbaevahavdpywjnl --use-api --no-verify-jwt
+      - if: env.SUPABASE_ACCESS_TOKEN == ''
+        run: echo "::warning::SUPABASE_ACCESS_TOKEN isn't set, so the online game server wasn't published."

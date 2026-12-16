@@ -32,6 +32,7 @@ export interface UsageReport {
 		started_at: string; updated_at: string; ended_at: string | null; players: number; deal: string; placement: string;
 		hotseat_privacy: boolean; rounds: number; outcome: string | null; host: string | null;
 	}[];
+	online?: { created_at: string; updated_at: string; status: string; round: number; host: string | null; players: number; computers: number }[];
 	visits: { day: string; visits: number; signed_in: number }[];
 }
 
@@ -47,6 +48,7 @@ export interface Cloud {
 	startGame(record: GameRecord): Promise<string | null>;
 	updateGame(id: string, progress: GameProgress): Promise<string | null>;
 	isAdmin(): Promise<boolean>;
+	server(request: Record<string, unknown>): Promise<unknown>; // ask the online game server; { error } if it can't
 	usage(): Promise<UsageReport | string>; // the report, or an error message
 	deleteAccount(): Promise<string | null>;
 }
@@ -59,6 +61,17 @@ function friendly(message: string): string {
 	if (m.includes("fetch") || m.includes("network") || m.includes("failed to")) return "Couldn't reach the sign-in service. Check your internet connection and try again.";
 	if (m.includes("email") && m.includes("invalid")) return "That doesn't look like an email address.";
 	return message;
+}
+
+async function askServer(url: string, headers: Record<string, string>, request: Record<string, unknown>): Promise<unknown> {
+	try {
+		const r = await fetch(url, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(request) });
+		if (r.status === 404) return { error: "Online games aren't switched on yet." };
+		if (!r.ok) return { error: "The game server had a problem. Please try again in a minute." };
+		return await r.json();
+	} catch {
+		return { error: "Couldn't reach the game server. Check your internet connection and try again." };
+	}
 }
 
 export function realCloud(): Cloud {
@@ -107,6 +120,10 @@ export function realCloud(): Cloud {
 				.eq("id", id);
 			if (error) console.warn("Couldn't update the game record:", error.message);
 			return error ? error.message : null;
+		},
+		async server(request) {
+			const { data } = await sb.auth.getSession();
+			return askServer(`${SUPABASE_URL}/functions/v1/game`, { apikey: SUPABASE_KEY, ...(data.session ? { Authorization: `Bearer ${data.session.access_token}` } : {}) }, request);
 		},
 		async isAdmin() {
 			const { data, error } = await sb.rpc("is_admin");
@@ -166,6 +183,8 @@ export function fakeCloud(): Cloud {
 			if (g) Object.assign(g, p);
 			return null;
 		},
+		// online games: the real game server, run on this computer
+		server: (request) => askServer("http://localhost:8787", email ? { Authorization: `Bearer fake:${email}` } : {}, request),
 		isAdmin: async () => email === "admin@example.com",
 		usage: async () => ({
 			users: email ? [{ email, created: new Date().toISOString(), last_sign_in: new Date().toISOString(), games: games.size }] : [],

@@ -1,0 +1,6 @@
+project_id = "wjsynbaevahavdpywjnl"
+
+# The game server checks sign-ins itself: people with a view-only link have none
+[functions.game]
+verify_jwt = false
+entrypoint = "./functions/game/index.js"

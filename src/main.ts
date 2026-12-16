@@ -1,5 +1,6 @@
-// Hot-seat test client: every player plans in turn on one screen.
-// The online version (Milestone 5) will reuse these pieces with one player per browser.
+// The game in the browser. Hot-seat: every player plans in turn on one screen, and the
+// browser runs the rules. Online: each player has their own, and the game server runs the
+// rules and sends each one only what they may see (see "online games" below).
 
 import { hasBeach, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
 import {
@@ -21,6 +22,7 @@ import {
 import { addUnit, addWaa, aliiOf, clone, mokuOwnedBy, upgradeState, unitsInMoku, unitsOnWaa } from "./engine/state";
 import type { BattleReport, DuelChallenge, GameOptions, GameState, HiringOrder, InvadedResponse, KauwelaOrders, LandMove, NavalStance, PlayerId, ReplayFrame, SetupOrder, StandingOrders, Unit, UnitId, WaaAction, WaaId } from "./engine/types";
 import { makeCloud, type GameProgress, type UsageReport } from "./cloud";
+import { gamesDialog, joinDialog, lobbyDialog, onlinePanel, type GameRow, type GameView, type JoinInfo } from "./ui/onlineView";
 import { BattleBox, regionBox } from "./ui/battleView";
 import { beachPoint, fullView, iconFor, labelPoint, renderBoard, startMovers, waaIcon, waaPoint, type Mover, type Route, type ViewBox } from "./ui/boardView";
 import "./style.css";
@@ -78,6 +80,13 @@ let ngForm = {
 	privacy: true,
 	seed: "",
 	error: "",
+	// online games
+	online: false,
+	title: "",
+	kinds: ["me", "invite", "invite", "invite", "invite", "invite", "invite"] as ("me" | "invite" | "computer")[],
+	emails: ["", "", "", "", "", "", ""],
+	remind: "2",
+	takeover: "7",
 };
 let newGameOpen = !quickStart;
 
@@ -144,9 +153,31 @@ const privacyOn = () => !!game.options?.hotseatPrivacy && game.phase.name !== "o
 
 // Hand the computer to the next player still to submit
 function nextPlanner(): void {
+	if (online) {
+		// my own seats only: one still to submit, else the one I was looking at
+		const mine = game.turnOrder.filter((p) => online!.mine.includes(p));
+		const waiting = pending();
+		planner = mine.find((p) => waiting.includes(p)) ?? (planner !== null && mine.includes(planner) ? planner : mine[0] ?? null);
+		handover = null;
+		return;
+	}
 	planner = pending()[0] ?? null;
 	handover = privacyOn() ? planner : null;
 }
+// The online game being shown, if any (see "online games")
+let online: GameView | null = null;
+let onlineKey: string | null = null; // watching with a view-only link
+let onlineDialog: null | "games" | "opening" = null;
+let gameRows: GameRow[] | null = null;
+let joining: JoinInfo | null = null;
+let onlineBusy = false; // waiting for the server
+let onlineError: string | null = null;
+let onlineInfo: string | null = null;
+let onlineConfirm: string | null = null; // something asked for that needs a second click
+let onlineToken = 0; // goes up with each view taken in, so an older one can't overwrite it
+let checking = false;
+let replayQueue: NonNullable<GameState["replay"]>[] = [];
+let pendingLink: { join: string | null; id: string | null; key: string | null } | null = null;
 let rewatching: PlayerId | null = null; // a player watching the last replay again, mid-planning
 
 // ---------- saving ----------
@@ -231,6 +262,7 @@ function parseSave(text: string): SaveFile | string {
 }
 
 function applySave(save: SaveFile): void {
+	dropOnline();
 	endPlayback();
 	game = upgradeState(save.game);
 	seed = typeof save.seed === "number" ? save.seed : seed;
@@ -298,7 +330,7 @@ function loadFromFile(): void {
 const CONTACT_EMAIL = "a7ii.ai.moku@gmail.com"; // shown in the privacy note
 const cloud = makeCloud();
 // development copies skip sign-in for quick-start test links
-const signInRequired = () => cloud !== null && cloud.email() === null && !(import.meta.env.DEV && quickStart);
+const signInRequired = () => !onlineKey && cloud !== null && cloud.email() === null && !(import.meta.env.DEV && quickStart);
 let signIn = { step: "email" as "email" | "code", email: "", code: "", busy: false, error: "", info: "", showPrivacy: false };
 let infoDialog: null | "privacy" | "usage" = null;
 let usageData: UsageReport | string | null = null;
@@ -347,7 +379,7 @@ function gameProgress(): GameProgress {
 
 // Send the game's progress when it changes (a new round, the end)
 function syncRecord(): void {
-	if (!cloud || !recordId || !cloud.email()) return;
+	if (online || !cloud || !recordId || !cloud.email()) return;
 	const p = gameProgress();
 	const key = JSON.stringify(p);
 	if (key === recordSynced) return;
@@ -420,6 +452,7 @@ async function deleteAccount(): Promise<void> {
 	if (error) notice = `Your account couldn't be deleted: ${error}`;
 	else {
 		infoDialog = null;
+		if (online) leaveOnline();
 		recordId = null;
 		notice = "Your account has been deleted. Games saved in this browser are still here.";
 	}
@@ -432,16 +465,17 @@ function privacyText(): string {
 		<h3>What is kept</h3>
 		<ul>
 			<li>Your email address, and when your account was made and last used.</li>
-			<li>For each game you start: when it started and last changed, the number of players, the setup choices, the rounds reached, and whether it finished. Not the players' names, and not the game itself, which stays in your browser.</li>
+			<li>For each game you start on one computer: when it started and last changed, the number of players, the setup choices, the rounds reached, and whether it finished. Not the players' names, and not the game itself, which stays in your browser.</li>
+			<li>For online games: the whole game (the names players choose to use, their moves, and how it went), who hosts it and who holds each seat. The game server needs these to run it. Other players see the names used in the game, not email addresses. If a host types in your email address to invite you, it's kept only until you join, the game ends, or the game is cancelled (at most 60 days if it never starts).</li>
 			<li>A count of visits to the site: the time, and whether the visitor was signed in. Nothing that identifies anyone.</li>
 		</ul>
 		<h3>Why</h3>
-		<p>To sign you in, to send you sign-in emails (and later, if you play online, turn notifications), and so Kalani can see how many people play and how far games get.</p>
+		<p>To sign you in, to send you sign-in emails, to run online games and email you when it's your turn (you can turn those off in each game), and so Kalani can see how many people play and how far games get.</p>
 		<h3>Where it's kept</h3>
 		<p>With Supabase, in Sydney, Australia. Emails are sent through Gmail (Google). Both hold it on Kalani's behalf. It isn't shared, sold, or used for anything else.</p>
 		<h3>Your choices</h3>
-		<p>You can ask to see or correct what's held about you by contacting ${contact}. You can delete your account here at any time: your email address is removed, and your game records are kept without it.</p>
-		<p class="hint">Your games are also saved in this browser, so a reload loses nothing. That copy never leaves your computer.</p>`;
+		<p>You can ask to see or correct what's held about you by contacting ${contact}. You can delete your account here at any time: your email address is removed, and your game records are kept without it. In online games still being played, the computer takes over your seat.</p>
+		<p class="hint">Games played on one computer are saved in that browser, and that copy never leaves it.</p>`;
 }
 
 function signInDialog(): string {
@@ -467,7 +501,7 @@ function signInDialog(): string {
 		<h2>Aliʻi Ai Moku</h2>
 		<h3>Sign in to play</h3>
 		${body}
-		<p class="hint">We keep your email address and a record of the games you start (setup and rounds played, not players' names). <button class="link" data-act="si-privacy">${s.showPrivacy ? "Hide the details" : "Privacy details"}</button></p>
+		<p class="hint">We keep your email address, a record of the games you start, and the online games you play. <button class="link" data-act="si-privacy">${s.showPrivacy ? "Hide the details" : "Privacy details"}</button></p>
 		${s.showPrivacy ? `<div class="privacy">${privacyText()}</div>` : ""}
 		<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>
 	</div>`;
@@ -506,6 +540,9 @@ function usageDialog(): string {
 			<h3>Games</h3>
 			<table class="usage"><tr><th>Started</th><th>Host</th><th>Players</th><th>Setup</th><th>Round</th><th>Ended</th></tr>
 			${u.games.map((g) => `<tr><td>${when(g.started_at)}</td><td>${esc(g.host ?? "(deleted account)")}</td><td>${g.players}</td><td>${g.deal} deal, ${g.placement === "players" ? "placed by players" : "random placement"}${g.hotseat_privacy ? "" : ", no secrecy"}</td><td>${g.rounds || "setup"}</td><td>${g.ended_at ? `${when(g.ended_at)}${g.outcome === "won" ? " (won)" : ""}` : ""}</td></tr>`).join("")}</table>
+			${u.online ? `<h3>Online games</h3>
+			<table class="usage"><tr><th>Created</th><th>Host</th><th>Players</th><th>State</th><th>Round</th><th>Last change</th></tr>
+			${u.online.map((g) => `<tr><td>${when(g.created_at)}</td><td>${esc(g.host ?? "(deleted account)")}</td><td>${g.players}${g.computers ? ` (${g.computers} computer)` : ""}</td><td>${g.status === "lobby" ? "waiting for players" : g.status === "over" ? "finished" : "playing"}</td><td>${g.round || ""}</td><td>${when(g.updated_at)}</td></tr>`).join("")}</table>` : ""}
 			<h3>Visits by day</h3>
 			<table class="usage"><tr><th>Day</th><th>Visits</th><th>Signed in</th></tr>
 			${u.visits.slice(0, 30).map((v) => `<tr><td>${v.day}</td><td>${v.visits}</td><td>${v.signed_in}</td></tr>`).join("")}</table>`;
@@ -873,6 +910,7 @@ function submitCurrent(): void {
 		alertBox = "Place your aliʻi before submitting";
 		return;
 	}
+	if (online) return void submitOnline(inDraft() ? dDraft() : inSetup() ? order! : inHiring() ? hDraft() : draft());
 	const r = inDraft() ? submitDraft(game, planner, dDraft())
 		: inSetup() ? submitSetup(game, planner, order!)
 		: inKauwela() ? submitKauwela(game, planner, draft()) : inConsolidation() ? submitConsolidation(game, planner, draft()) : submitHiring(game, planner, hDraft());
@@ -904,6 +942,382 @@ function submitCurrent(): void {
 		return;
 	}
 	nextPlanner();
+}
+
+// ---------- online games ----------
+// The game lives on the server. This browser holds my own view of it: submitting sends the
+// orders, and the reply is the game as it stands afterwards. While the page is open it asks
+// every few seconds whether anything has changed. Orders being worked on stay in this browser.
+
+const SITE = location.origin + location.pathname;
+const POLL_MS = 15_000;
+const LINK_KEY = "alii-ai-moku:link"; // an invitation or game link waiting for its reader to sign in
+const draftsKey = (id: string) => `alii-ai-moku:online:${id}`;
+
+// Keep the address in step, so a reload or a bookmark comes back to the same game
+function showAddress(query: string): void {
+	const testing = import.meta.env.DEV && params.has("fakecloud") ? "fakecloud=1" : "";
+	const q = [query, testing].filter(Boolean).join("&");
+	history.replaceState(null, "", SITE + (q ? `?${q}` : ""));
+}
+
+type Replay = NonNullable<GameState["replay"]>;
+
+// Show one of the online dialogs, or nothing
+function onlineModal(): string {
+	if (onlineDialog === "games") return gamesDialog(gameRows, onlineError, onlineBusy);
+	if (joining) return joinDialog(joining, onlineBusy);
+	if (onlineDialog === "opening") {
+		return `<div class="dialog" role="dialog" aria-modal="true"><h2>Online game</h2>${onlineError ? `<div class="errors"><p>${esc(onlineError)}</p></div><div class="dialog-buttons"><button data-act="og-close">Close</button>${cloud?.email() ? `<button class="primary" data-act="og-list">My games</button>` : ""}</div>` : `<p class="hint">Opening the game…</p>`}</div>`;
+	}
+	if (online?.status === "lobby" && !newGameOpen && !infoDialog) return lobbyDialog(online, SITE, onlineError, onlineInfo, onlineBusy, onlineConfirm);
+	return "";
+}
+
+async function ask<T>(request: Record<string, unknown>): Promise<T | { error: string }> {
+	if (!cloud) return { error: "Online games need the website." };
+	return (await cloud.server(request)) as T | { error: string };
+}
+const failed = (x: unknown): x is { error: string } => !!x && typeof x === "object" && "error" in x;
+
+function storedSave(): SaveFile | null {
+	try {
+		const text = localStorage.getItem(SAVE_KEY);
+		const save = text ? parseSave(text) : null;
+		return save && typeof save !== "string" ? save : null;
+	} catch {
+		return null;
+	}
+}
+
+// What this browser remembers of an online game: orders being worked on, and replays watched
+interface OnlineMemory {
+	turn: string | null;
+	seen: number;
+	drafts?: SaveFile["drafts"];
+}
+
+function onlineMemory(id: string): OnlineMemory | null {
+	try {
+		return JSON.parse(localStorage.getItem(draftsKey(id)) ?? "null") as OnlineMemory | null;
+	} catch {
+		return null;
+	}
+}
+
+function saveOnlineDrafts(): void {
+	if (!online || onlineKey || !online.game) return;
+	const m: OnlineMemory = { turn: online.turn, seen: online.replays, drafts: { kauwela: kDrafts, consolidation: cDrafts, hiring: hDrafts, ranking: dDrafts, setup: sDrafts } };
+	try {
+		localStorage.setItem(draftsKey(online.id), JSON.stringify(m));
+	} catch {
+		// storage full or blocked: orders still work, but a reload would lose unsubmitted ones
+	}
+}
+
+// Set the online game aside (the hot-seat game isn't brought back)
+function dropOnline(): void {
+	if (!online) return;
+	online = null;
+	onlineKey = null;
+	onlineDialog = null;
+	onlineError = onlineInfo = onlineConfirm = null;
+	replayQueue = [];
+	showAddress("");
+}
+
+// Back to the game saved on this computer, or the new-game screen
+function leaveOnline(): void {
+	endPlayback();
+	dropOnline();
+	const save = storedSave();
+	if (save) return applySave(save);
+	game = newGame(NAMES.slice(0, 4), 1, { deal: "ranked", placement: "players", hotseatPrivacy: false });
+	realGame = false;
+	newGameOpen = true;
+	resetSelection();
+	nextPlanner();
+}
+
+// Take in a new view of the game. `opening`: it's just been opened, rather than followed along.
+async function showOnline(v: GameView, key: string | null, opening: boolean): Promise<void> {
+	const id = v.id;
+	const memory = opening ? onlineMemory(id) : null;
+	const seen = opening ? memory?.seen ?? Math.max(0, v.replays - 1) : online!.replays;
+	const token = ++onlineToken;
+	// what has happened since: the last few resolutions, at most
+	let fresh: Replay[] = [];
+	if (v.replays > 0 && (v.replays > seen || !game.replay || opening)) {
+		const r = await ask<{ replays: { n: number; replay: Replay }[] }>({ action: "replays", id, key, from: Math.max(1, Math.min(seen + 1, v.replays), v.replays - 2) });
+		if (token !== onlineToken) return; // something newer has been opened
+		if (!failed(r)) {
+			fresh = r.replays.filter((x) => x.n > seen).map((x) => x.replay);
+			if (!fresh.length) v.game!.replay = r.replays[r.replays.length - 1]?.replay; // seen already, but there to watch again
+		}
+	}
+	if (opening) {
+		if (!online && realGame) writeAutosave(); // keep the hot-seat game as it is
+		endPlayback();
+		realGame = false;
+		newGameOpen = false;
+		notice = null;
+		joining = null;
+		infoDialog = null;
+		resetSelection();
+		showAddress(`game=${id}${key ? `&key=${key}` : ""}`);
+	}
+	const turned = opening || online?.turn !== v.turn;
+	const old = game.replay;
+	online = v;
+	onlineKey = key;
+	onlineDialog = null;
+	onlineError = null;
+	if (!v.game) {
+		// still waiting for players: an empty board behind the waiting room
+		game = newGame(v.seats.map((s) => s.name), 1, { deal: "ranked", placement: "players", hotseatPrivacy: false });
+		game.players.forEach((p, i) => (p.colour = v.seats[i].colour));
+		planner = null;
+		return draw();
+	}
+	game = upgradeState(v.game);
+	if (!game.replay && !opening) game.replay = old;
+	if (turned) {
+		const d = memory?.turn === v.turn ? memory?.drafts : undefined;
+		kDrafts = d?.kauwela ?? {};
+		cDrafts = d?.consolidation ?? {};
+		hDrafts = d?.hiring ?? {};
+		dDrafts = d?.ranking ?? {};
+		sDrafts = d?.setup ?? {};
+		confirming = false;
+		resetSelection();
+	}
+	// orders sent from another computer
+	if (game.phase.name !== "over") {
+		const drafts = (inDraft() ? dDrafts : inSetup() ? sDrafts : inKauwela() ? kDrafts : inHiring() ? hDrafts : cDrafts) as Record<PlayerId, unknown>;
+		for (const [p, o] of Object.entries(game.phase.submitted)) if (o) drafts[Number(p)] = structuredClone(o);
+	}
+	if (turned || planner === null || !v.mine.includes(planner)) {
+		planner = null;
+		nextPlanner();
+	}
+	if (fresh.length) {
+		replayQueue = fresh;
+		nextReplay();
+		return;
+	}
+	draw();
+}
+
+// Play the next resolution I haven't seen. False if there are none.
+function nextReplay(): boolean {
+	const r = replayQueue.shift();
+	if (!r) return false;
+	game.replay = r;
+	startPlayback();
+	return playback !== null;
+}
+
+async function openOnline(id: string, key: string | null): Promise<void> {
+	onlineError = onlineInfo = onlineConfirm = null;
+	onlineDialog = "opening";
+	onlineBusy = true;
+	draw();
+	const r = await ask<GameView>({ action: "view", id, key });
+	onlineBusy = false;
+	if (failed(r)) {
+		onlineError = r.error;
+		return draw();
+	}
+	await showOnline(r, key, true);
+}
+
+// Ask the server to do something to this game, and show the game as it is afterwards
+async function askOnline(request: Record<string, unknown>, done: string | null = null): Promise<boolean> {
+	if (!online || onlineBusy) return false;
+	const id = online.id;
+	onlineBusy = true;
+	onlineError = onlineInfo = onlineConfirm = null;
+	draw();
+	const r = await ask<GameView>({ ...request, id });
+	onlineBusy = false;
+	if (online?.id !== id) return false; // gone elsewhere meanwhile
+	if (failed(r)) {
+		onlineError = r.error;
+		draw();
+		void checkOnline(true);
+		return false;
+	}
+	await showOnline(r, null, false);
+	onlineInfo = done;
+	if (!playback) draw();
+	return true;
+}
+
+async function submitOnline(order: unknown): Promise<void> {
+	const sent = await askOnline({ action: "submit", seat: planner, turn: online!.turn, order });
+	if (!sent || playback) return;
+	resetSelection();
+	nextPlanner(); // if I hold another seat, its turn next
+	draw();
+}
+
+// Has anything changed? Not while I'm watching a replay or in the middle of a request.
+async function checkOnline(keepError = false): Promise<void> {
+	if (!online || onlineBusy || playback || checking) return;
+	const { id, version } = online;
+	const key = onlineKey;
+	checking = true;
+	try {
+		const s = await ask<{ version: number }>({ action: "status", id, key });
+		if (failed(s) || s.version === version || online?.id !== id || onlineBusy || playback) return;
+		const v = await ask<GameView>({ action: "view", id, key });
+		if (failed(v) || online?.id !== id || onlineBusy || playback || v.version < online.version) return;
+		const error = onlineError;
+		const info = onlineInfo;
+		// don't redraw under someone typing an address
+		if (document.activeElement?.classList.contains("lb-email") && v.status === "lobby") return;
+		await showOnline(v, key, false);
+		if (keepError) onlineError = error;
+		onlineInfo = info;
+		if (!playback) draw();
+	} finally {
+		checking = false;
+	}
+}
+window.setInterval(() => {
+	if (!document.hidden) void checkOnline();
+}, POLL_MS);
+document.addEventListener("visibilitychange", () => {
+	if (!document.hidden) void checkOnline();
+});
+
+async function openGames(): Promise<void> {
+	onlineDialog = "games";
+	newGameOpen = false;
+	joining = null;
+	onlineError = null;
+	onlineBusy = true;
+	draw();
+	const r = await ask<{ games: GameRow[] }>({ action: "list" });
+	onlineBusy = false;
+	if (failed(r)) onlineError = r.error;
+	else gameRows = r.games;
+	draw();
+}
+
+async function createOnline(): Promise<void> {
+	readNewGameForm();
+	const f = ngForm;
+	const settings = newGameSettings();
+	if (typeof settings === "string") {
+		f.error = settings;
+		return draw();
+	}
+	onlineBusy = true;
+	f.error = "";
+	draw();
+	const r = await ask<GameView>({
+		action: "create", title: f.title, deal: f.deal, placement: f.placement,
+		remindDays: Number(f.remind) || null, takeoverDays: Number(f.takeover) || null,
+		seats: settings.names.map((name, i) => ({ name, colour: settings.colours[i], kind: f.kinds[i], email: f.kinds[i] === "invite" ? f.emails[i].trim() : "" })),
+	});
+	onlineBusy = false;
+	if (failed(r)) {
+		f.error = r.error;
+		return draw();
+	}
+	f.emails = f.emails.map(() => "");
+	f.title = "";
+	await showOnline(r, null, true);
+}
+
+async function cancelOnline(): Promise<void> {
+	if (!online) return;
+	const r = await ask<{ cancelled: boolean }>({ action: "cancel", id: online.id });
+	if (failed(r)) {
+		onlineError = r.error;
+		return draw();
+	}
+	leaveOnline();
+	void openGames();
+}
+
+async function openInvitation(token: string): Promise<void> {
+	joining = { token };
+	draw();
+	const r = await ask<{ joined?: string } & Omit<JoinInfo, "token">>({ action: "peek", token });
+	if (failed(r)) joining = { token, error: r.error };
+	else if (r.joined) {
+		joining = null;
+		return openOnline(r.joined, null);
+	} else joining = { token, ...r };
+	draw();
+}
+
+async function joinOnline(): Promise<void> {
+	if (!joining || onlineBusy) return;
+	const name = document.querySelector<HTMLInputElement>("#jn-name")?.value ?? joining.name;
+	onlineBusy = true;
+	draw();
+	const r = await ask<GameView>({ action: "join", token: joining.token, name });
+	onlineBusy = false;
+	if (failed(r)) {
+		joining = { ...joining, name, error: r.error };
+		return draw();
+	}
+	joining = null;
+	await showOnline(r, null, true);
+}
+
+async function copyText(text: string, what: string): Promise<void> {
+	try {
+		await navigator.clipboard.writeText(text);
+		onlineInfo = `${what} copied. Paste it into a message.`;
+	} catch {
+		window.prompt(`Copy this ${what.toLowerCase()}:`, text);
+	}
+	draw();
+}
+
+// A link in the address: ?join=… (an invitation), ?game=… (a game), with &key=… to watch
+// without signing in. Signing in can lose the address, so the link is noted down first.
+function noteLink(): void {
+	const join = params.get("join");
+	const id = params.get("game");
+	if (!cloud || (!join && !id)) return;
+	pendingLink = { join, id, key: params.get("key") };
+	onlineKey = pendingLink.key;
+	if (!pendingLink.key) {
+		try {
+			localStorage.setItem(LINK_KEY, JSON.stringify(pendingLink));
+		} catch {
+			// storage blocked: the link still works if they're signed in already
+		}
+	}
+	newGameOpen = false;
+	onlineDialog = "opening";
+}
+
+async function followLink(): Promise<void> {
+	if (!cloud) return;
+	let link = pendingLink;
+	if (link?.key && link.id) {
+		pendingLink = null;
+		return openOnline(link.id, link.key);
+	}
+	if (!cloud.email()) return;
+	try {
+		link ??= JSON.parse(localStorage.getItem(LINK_KEY) ?? "null") as typeof link;
+		localStorage.removeItem(LINK_KEY);
+	} catch {
+		// storage blocked
+	}
+	pendingLink = null;
+	if (!link) return;
+	newGameOpen = false;
+	onlineDialog = null;
+	if (link.join) return openInvitation(link.join);
+	if (link.id) return openOnline(link.id, null);
 }
 
 // ---------- choosing moku (ranked deal) and placing starting units ----------
@@ -1116,6 +1530,7 @@ function placeRest(): void {
 function handleAction(act: string, data: DOMStringMap): void {
 	switch (act) {
 		case "tab":
+			if (online && !online.mine.includes(Number(data.pid))) break;
 			if (privacyOn() && Number(data.pid) !== planner) handover = Number(data.pid);
 			planner = Number(data.pid);
 			resetSelection();
@@ -1148,6 +1563,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "sign-out":
 			// the game keeps its record, so its rounds count again once its host signs back in
 			// (the database ignores updates from anyone else)
+			if (online) leaveOnline(); // the next person to sign in shouldn't see it
 			if (cloud) void cloud.signOut().then(() => draw());
 			recordSynced = "";
 			isAdminUser = false;
@@ -1231,6 +1647,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 				ngForm.error = settings;
 				break;
 			}
+			dropOnline();
 			endPlayback();
 			game = startGame(settings);
 			kDrafts = {};
@@ -1398,6 +1815,11 @@ function handleAction(act: string, data: DOMStringMap): void {
 		}
 		case "withdraw": {
 			if (planner === null) break;
+			if (online) {
+				resetSelection();
+				void askOnline({ action: "withdraw", seat: planner, turn: online.turn });
+				return;
+			}
 			const r = inDraft() ? withdrawDraft(game, planner) : inSetup() ? withdrawSetup(game, planner)
 				: inKauwela() ? withdrawKauwela(game, planner) : inConsolidation() ? withdrawConsolidation(game, planner) : withdrawHiring(game, planner);
 			if (r.ok) game = r.value;
@@ -1447,6 +1869,8 @@ function handleAction(act: string, data: DOMStringMap): void {
 			break;
 		case "pb-end":
 			endPlayback();
+			if (nextReplay()) return;
+			void checkOnline(); // anything that happened while watching
 			break;
 		case "pb-watch":
 			rewatching = planner;
@@ -1454,7 +1878,69 @@ function handleAction(act: string, data: DOMStringMap): void {
 			return;
 		case "new-game":
 			newGameOpen = true;
+			ngForm.error = "";
 			break;
+		// online games
+		case "og-new":
+			onlineDialog = null;
+			newGameOpen = true;
+			ngForm.online = true;
+			ngForm.error = "";
+			break;
+		case "ng-where":
+			readNewGameForm();
+			ngForm.online = data.value === "online";
+			ngForm.error = "";
+			break;
+		case "ng-kind":
+			readNewGameForm();
+			break;
+		case "og-create":
+			void createOnline();
+			return;
+		case "og-list":
+			void openGames();
+			return;
+		case "og-open":
+			void openOnline(data.id!, null);
+			return;
+		case "og-close":
+			onlineDialog = null;
+			joining = null;
+			onlineError = null;
+			if (!online) onlineKey = null;
+			if (!online && !realGame) newGameOpen = true;
+			break;
+		case "og-leave":
+			leaveOnline();
+			break;
+		case "og-join":
+			void joinOnline();
+			return;
+		case "og-confirm":
+			onlineConfirm = data.what || null;
+			break;
+		case "og-copy":
+			void copyText(data.text!, data.what!);
+			return;
+		case "og-invite": {
+			const seat = Number(data.seat);
+			const email = document.querySelector<HTMLInputElement>(`.lb-email[data-seat="${seat}"]`)?.value ?? "";
+			void askOnline({ action: "invite", seat, email }, "Invitation sent.");
+			return;
+		}
+		case "og-start":
+			void askOnline({ action: "start" });
+			return;
+		case "og-cancel":
+			void cancelOnline();
+			return;
+		case "og-computer":
+			void askOnline({ action: "computer", seat: Number(data.seat), on: data.on === "1" });
+			return;
+		case "og-notify":
+			void askOnline({ action: "notify", on: !online?.notify });
+			return;
 	}
 	draw();
 }
@@ -1769,6 +2255,8 @@ function rankBadges(): Map<RegionId, string> | undefined {
 function draw(): void {
 	scheduleAutosave();
 	syncRecord();
+	saveOnlineDrafts();
+	document.title = online && !onlineKey && pending().some((p) => online!.mine.includes(p)) ? "● Your turn · Aliʻi Ai Moku" : "Aliʻi Ai Moku";
 	if (playback) {
 		drawBoard(playback.during ?? frameState(playback.frames[playback.i]), { battles: playback.frames[playback.i].battles });
 	} else {
@@ -1778,8 +2266,8 @@ function draw(): void {
 	// A problem drawing the panel must never freeze the screen silently
 	try {
 		document.getElementById("side")!.innerHTML = sidebar();
-		const modal = signInRequired() ? signInDialog() : confirming ? reviewDialog() : newGameOpen ? newGameDialog()
-			: infoDialog === "privacy" ? privacyDialog() : infoDialog === "usage" ? usageDialog() : "";
+		const modal = signInRequired() ? signInDialog() : onlineModal() || (confirming ? reviewDialog() : newGameOpen ? newGameDialog()
+			: infoDialog === "privacy" ? privacyDialog() : infoDialog === "usage" ? usageDialog() : "");
 		document.getElementById("modal")!.innerHTML = modal;
 		document.getElementById("modal")!.classList.toggle("open", modal !== "");
 	} catch (e) {
@@ -1817,7 +2305,8 @@ function sidebar(): string {
 		const season = t.startsWith("Kauwela") ? "Kauwela (action)" : t.startsWith("Consolidation") ? "End of the Kauwela, and the Makahiki" : "Makahiki (planning)";
 		html += `<p class="phase">Round ${game.replay?.round} · ${season}</p>`;
 		html += playbackPanel();
-	} else {
+	} else if (online?.status === "lobby") html += `<p class="phase">Waiting for players</p>`;
+	else {
 		const phase = inDraft() ? "Setup · choosing moku" : inSetup() ? "Setup · starting units" : inKauwela() ? "Kauwela (action)" : inConsolidation() ? "Kauwela · consolidation" : inHiring() ? "Makahiki · hiring and placement" : "Game over";
 		html += inDraft() || inSetup() ? `<p class="phase">${phase}</p>` : `<p class="phase">Round ${game.round} · ${phase}</p>`;
 		if (inDraft() || inSetup() || inKauwela() || inConsolidation() || inHiring()) html += planningPanel();
@@ -1833,7 +2322,8 @@ function sidebar(): string {
 	const out = game.players.filter((p) => p.eliminated);
 	if (out.length) html += `<p class="stat">Out of the game: ${out.map((p) => esc(p.name)).join(", ")}</p>`;
 	if (selectedMoku && mode.kind === "idle" && !playback && handover === null) html += mokuInfo(selectedMoku);
-	html += `<p class="seed">seed ${seed} · <button class="link" data-act="new-game">new game…</button>`;
+	if (online && online.status !== "lobby") html += onlinePanel(online, { watching: onlineKey !== null, site: SITE, error: onlineError, info: onlineInfo, busy: onlineBusy, confirm: onlineConfirm, hasLocal: storedSave() !== null });
+	html += `<p class="seed">${online ? "" : `seed ${seed} · `}<button class="link" data-act="new-game">new game…</button>${!online && cloud?.email() ? ` · <button class="link" data-act="og-list">online games…</button>` : ""}`;
 	if (realGame) html += ` · <button class="link" data-act="save-file">save to file</button>`;
 	html += ` · <button class="link" data-act="load-file">load from file…</button></p>`;
 	if (realGame) html += `<p class="hint">Saved automatically in this browser after every change.</p>`;
@@ -1903,16 +2393,19 @@ function planningPanel(): string {
 	for (const pid of game.turnOrder) {
 		const p = game.players[pid];
 		const done = !pend.includes(pid);
-		html += `<button class="tab ${pid === planner ? "on" : ""} ${done ? "done" : ""}" data-act="tab" data-pid="${pid}" style="--c:${p.colour}">${done ? "✓ " : ""}${esc(p.name)}</button>`;
+		html += `<button class="tab ${pid === planner ? "on" : ""} ${done ? "done" : ""}" data-act="tab" data-pid="${pid}" ${online && !online.mine.includes(pid) ? "disabled" : ""} style="--c:${p.colour}">${done ? "✓ " : ""}${esc(p.name)}${online?.seats[pid].computer ? ` <span title="Played by the computer">⚙</span>` : ""}</button>`;
 	}
 	html += `</div>`;
-	if (planner === null) return html;
+	if (planner === null) {
+		if (online && game.replay) html += `<button class="link" data-act="pb-watch">Watch the last ${replayName()} again</button>`;
+		return html;
+	}
 	if (handover !== null) return html + handoverPanel();
 	const me = game.players[planner];
 	const title = inDraft() ? `${esc(me.name)}'s moku` : inSetup() ? `${esc(me.name)}'s starting units` : inKauwela() ? `${esc(me.name)}'s orders` : inConsolidation() ? `${esc(me.name)}'s consolidation` : `${esc(me.name)}'s Makahiki`;
 	html += `<div class="panel"><h2 style="color:${me.colour}">${title}</h2>`;
 	if (isSubmitted(planner)) {
-		html += `<p>Submitted. ${esc(me.name)} can take these back and change them until the last player submits.</p>`;
+		html += `<p>Submitted. ${online ? "You" : esc(me.name)} can take these back and change them until the last player submits.</p>`;
 		html += inDraft() ? draftList(false) : inSetup() ? setupList(false) : inHiring() ? manaReport(planner) + promotionPanel(planner, false) + placementList(false) : ordersList(false);
 		html += `<button data-act="withdraw">Withdraw and edit</button>`;
 		html += `<p class="hint">Still to submit: ${pend.map((p) => esc(game.players[p].name)).join(", ")}</p></div>`;
@@ -2459,6 +2952,11 @@ function readNewGameForm(): void {
 	const priv = root.querySelector<HTMLInputElement>("#ng-privacy");
 	if (priv) ngForm.privacy = priv.checked;
 	ngForm.seed = val("#ng-seed") ?? ngForm.seed;
+	root.querySelectorAll<HTMLSelectElement>(".ng-kind").forEach((el) => (ngForm.kinds[Number(el.dataset.i)] = el.value as "me" | "invite" | "computer"));
+	root.querySelectorAll<HTMLInputElement>(".ng-email").forEach((el) => (ngForm.emails[Number(el.dataset.i)] = el.value));
+	ngForm.title = val("#ng-title") ?? ngForm.title;
+	ngForm.remind = val("#ng-remind") ?? ngForm.remind;
+	ngForm.takeover = val("#ng-takeover") ?? ngForm.takeover;
 }
 
 // The settings to start a game with, or what's wrong with them
@@ -2488,11 +2986,18 @@ function newGameDialog(): string {
 		rows += `<div class="ng-row"><span class="swatch" style="background:${f.colours[i]}"></span>
 			<input class="ng-name" data-i="${i}" value="${esc(f.names[i] ?? "")}" maxlength="20" aria-label="Player ${i + 1} name" />
 			<select class="ng-colour" data-i="${i}" data-change="ng-colour" aria-label="Player ${i + 1} colour">${colours}</select></div>`;
+		if (f.online) {
+			const kinds = select("ng-kind", `class="ng-kind" data-i="${i}" aria-label="Who plays ${esc(f.names[i] ?? "")}"`, [["me", "Me"], ["invite", "Someone I invite"], ["computer", "The computer"]], f.kinds[i]);
+			rows += `<div class="ng-row ng-who">${kinds}${f.kinds[i] === "invite" ? `<input class="ng-email" data-i="${i}" type="email" value="${esc(f.emails[i])}" placeholder="email address (optional)" aria-label="${esc(f.names[i] ?? "")}'s email address" />` : ""}</div>`;
+		}
 	}
 	const radio = (name: string, value: string, current: string, label: string, hint: string) =>
 		`<label class="ng-choice"><input type="radio" name="${name}" value="${value}" ${value === current ? "checked" : ""} /> <span><b>${label}</b><br /><span class="hint">${hint}</span></span></label>`;
 	return `<div class="dialog newgame" role="dialog" aria-modal="true">
 		<h2>New game</h2>
+		${cloud ? `<div class="pb-mode">${([["here", "On this computer"], ["online", "Online"]] as const).map(([v, label]) => `<button class="mode ${(v === "online") === f.online ? "on" : ""}" data-act="ng-where" data-value="${v}">${label}</button>`).join("")}</div>
+		<p class="hint">${f.online ? "Everyone plays from their own computer, when it suits them, and gets an email when it's their turn." : "Everyone takes turns at this computer."}</p>` : ""}
+		${f.online ? `<h3>Name of the game</h3><input id="ng-title" value="${esc(f.title)}" maxlength="60" placeholder="Aliʻi Ai Moku" aria-label="Name of the game" />` : ""}
 		<h3>Players</h3>
 		${count}
 		<div class="ng-players">${rows}</div>
@@ -2503,17 +3008,22 @@ function newGameDialog(): string {
 		<h3>Starting units</h3>
 		${radio("ng-place", "players", f.placement, "Placed by each player", "4 more pololū and 2 pīkoi (no more than 2 in a moku), then the aliʻi with its escort and waʻa.")}
 		${radio("ng-place", "random", f.placement, "Placed at random", "Quick start: straight into the first Kauwela.")}
+		${f.online ? `<h3>If someone goes quiet</h3>
+		<div class="ng-quiet"><label>Send a reminder after ${select("", `id="ng-remind"`, [["1", "1 day"], ["2", "2 days"], ["3", "3 days"], ["5", "5 days"], ["", "never"]], f.remind)}</label>
+		<label>Let the computer play for them after ${select("", `id="ng-takeover"`, [["3", "3 days"], ["5", "5 days"], ["7", "7 days"], ["14", "14 days"], ["", "never: the host decides"]], f.takeover)}</label></div>
+		<p class="hint">The computer holds ground, defends and hires, but never attacks. The player can take their seat back at any time.</p>` : `
 		<h3>Playing on one computer</h3>
 		<label class="ng-choice"><input type="checkbox" id="ng-privacy" ${f.privacy ? "checked" : ""} /> <span>Keep each player's orders secret<br /><span class="hint">A "pass to [name]" screen comes between players, in setup and every round. Turn it off to play every side yourself.</span></span></label>
 		<h3>Seed</h3>
 		<input id="ng-seed" value="${esc(f.seed)}" placeholder="random" inputmode="numeric" aria-label="Seed" />
 		<p class="hint">The same seed and choices give the same dice. Leave blank for a random game.</p>
-		${realGame ? `<p class="hint">Starting a new game replaces the one in progress. To keep that one, cancel and use "save to file" first.</p>` : ""}
+		${realGame || storedSave() ? `<p class="hint">Starting a new game replaces the one in progress. To keep that one, cancel, go back to it, and use "save to file" first.</p>` : ""}
+		`}
 		${f.error ? `<div class="errors"><p>${esc(f.error)}</p></div>` : ""}
 		<div class="dialog-buttons">
-			<button data-act="load-file">Load a saved game…</button>
-			${realGame || quickStart ? `<button data-act="ng-cancel">Cancel</button>` : ""}
-			<button class="primary" data-act="ng-start">Start the game</button>
+			${f.online ? `<button data-act="og-list">My online games</button>` : `<button data-act="load-file">Load a saved game…</button>`}
+			${realGame || quickStart || online ? `<button data-act="ng-cancel">Cancel</button>` : ""}
+			${f.online ? `<button class="primary" data-act="og-create" ${onlineBusy ? "disabled" : ""}>${onlineBusy ? "Creating…" : "Create the game"}</button>` : `<button class="primary" data-act="ng-start">Start the game</button>`}
 		</div>
 	</div>`;
 }
@@ -2582,7 +3092,7 @@ document.addEventListener("keydown", (e) => {
 
 // The new-game screen can be closed once a real game has been started
 function quickStartDone(): boolean {
-	return quickStart || realGame;
+	return quickStart || realGame || online !== null;
 }
 
 // Pick up where the last game left off (not for quick-start links)
@@ -2601,10 +3111,15 @@ if (!quickStart) {
 }
 
 nextPlanner();
+noteLink();
 draw();
 if (cloud) {
-	cloud.onChange(() => void refreshAdmin());
+	cloud.onChange(() => {
+		void refreshAdmin();
+		void followLink();
+	});
 	void cloud.ready().then(() => {
+		void followLink();
 		void countVisit();
 		void refreshAdmin();
 	});

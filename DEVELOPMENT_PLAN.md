@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 16 December 2026 (rev. 27)
+Last updated: 16 December 2026 (rev. 28)
 
 ## Goal
 
@@ -56,7 +56,7 @@ open a link, submit their orders, and can watch the board at any time.
 | Hot-seat privacy | A "pass to [name]" screen between players in setup and every round (Kauwela, consolidation, hiring). Behind it the map shows only the board itself: no routes, planned positions or moku details. Another player's tab, submitted or not, opens their hand-over screen. Rewatching a replay returns to the same player. Off: one person plays every side. | Decided 15 Dec (setup), extended to every round 15 Dec. Quick-start links leave it off unless `&private=1`. |
 | Saving | Saved in the browser automatically after every change, unsubmitted orders included; reloading picks the game up where it was. "Save to file" and "load from file" (also on the new-game screen) move a game to another computer or keep a copy. Quick-start links never save. Starting a new game replaces the saved one. | Requested 15 Dec: essential before friends play the demo. |
 | Publishing | Public GitHub repository and GitHub Pages (free and open). Copyright line on the page: "Aliʻi Ai Moku™ was created by Kalani L. Chapman ©". Licence for the code: not chosen yet. | Decided 15 Dec. |
-| Game mode | To come with the online and demo versions: a choice on the new-game screen between hot-seat (one computer), online (one browser per player), and a demo (one player, the others played by the computer). Hot-seat is the only mode for now. | Requested 15 Dec. |
+| Game mode | A choice on the new-game screen: on this computer (hot-seat) or online (one browser per player). A demo (one player, the others played by the computer) is still to come. | Requested 15 Dec. |
 | Sprites | Waʻa peleleu and lua training ground drawn from your original art, tinted in the owner's colour | Added 10 Dec. |
 | ʻOkina and kahakō | Names display the real ʻokina (U+02BB) and use Noto fonts, which draw it and the kahakō correctly | Requested 8 Dec. |
 
@@ -68,7 +68,8 @@ src/engine/   Pure rules engine: no DOM, no network. GameState is plain JSON.
 src/ui/       Browser views: SVG board, order entry, game log
 src/data/     board.json (generated from the Godot polygon data by tools/convert_board.py)
 tests/        Automated tests of the engine
-server/       (Milestone 5) Supabase database and functions: games, players, orders, resolution, emails
+server/       The online game server: api.ts (what it does), game.ts (the Supabase Edge Function), smtp.ts (email)
+supabase/     Database scripts, run by hand in number order
 ```
 
 Planned hosting: Supabase (free tier) for the database, sign-in by emailed link,
@@ -134,16 +135,19 @@ You will need to create these accounts; I can do the rest.
    - Licence: none granted yet (all rights reserved).
    - Sign-in by emailed link or code, and usage records (Supabase): visits, and each game's setup, rounds and ending. The usage report (admins only) is read live each time it is opened or refreshed. A game is recorded only when it is started signed in on the website.
    - Records fixed 16 Dec: the database script grants the website access to the `games` and `visits` tables (needed by Supabase projects made since 30 May 2026); a visit counts only once it is saved; admins see a message when a record can't be saved; signing out and back in keeps the game's record.
-8. **Online**
-   - Database schema and sign-in (for testing: a private link per player instead of email sign-in)
-   - Create a game and invite players
-   - Submit orders; the server resolves once all orders are in
-   - Notification and reminder emails (later: needs a sending service and a domain)
-   - Spectator view; deployment (GitHub Pages for the site, Supabase for the server)
-9. **Computer players** — a passive bot first (holds, hires, defends; also stands in for a player who misses a deadline), then a land bot using the attack odds, then one that uses the sea.
+8. **Online** — *built and tested here (16 Dec); goes live once the Supabase steps below are done*
+   - The host creates a game on the new-game screen ("Online"), choosing for each seat: me, someone I invite, or the computer. One person can hold several seats (a 2v2 with two people). Invitations go by email or by copied link; each link is for one person. The game starts when everyone has joined, or sooner if the host chooses (the computer keeps empty seats until their players arrive).
+   - The server (`server/`, one Supabase Edge Function called "game") holds the game, checks every order, and resolves once all are in. Each browser gets only that player's view: not the dice, nor others' orders, standing orders or Makahiki reports. Fresh dice are drawn for every resolution, so they can't be worked out from earlier rolls.
+   - The page checks for changes every 15 seconds; replays not yet seen play on return (the last three at most). Unsubmitted orders are kept in that browser.
+   - Emails (through the game's Gmail): invitations, your turn, a reminder, the computer has taken over, game over. Each player can turn them off per game. Whoever's click brings a new turn round isn't emailed for it.
+   - Going quiet: the host chooses when a reminder goes (default 2 days) and when the computer takes over (default 7, or never). The host can hand a seat over at any time, other players once it's late. The player can take it back whenever they like.
+   - View-only link for spectators, no sign-in needed.
+   - Publishing steps: run `supabase/002_online_games.sql`; add the GitHub secret `SUPABASE_ACCESS_TOKEN`; add the Supabase function secrets `GMAIL_USER` and `GMAIL_APP_PASSWORD`; push; run `supabase/003_reminders.sql`.
+9. **Computer players**
+   - The simple bot — *done (16 Dec)*: holds its ground under the player's own standing orders, brings spare units up to its borders in consolidation, hires pololū and koa and places them where it's most exposed. Never attacks or expands. With only computers left to move, a game rests.
+   - Next: a land bot using the attack odds, then one that uses the sea; and the single-player demo.
 10. **Polish**
    - Replay pacing: quicker for uneventful moves (optional)
-   - Replay size: battle reports add to the saved game (~150 KB for a 4-player round); trim or store separately when games go online
    - Mobile layout (deferred 11 Dec: a laptop is assumed for playing moves)
 
 ## Rules interpretations to confirm
