@@ -4,6 +4,7 @@
 
 import { advanceGame, cleanOrder, pendingPlayers, submitOrder, turnKey, turnName, viewFor, withdrawOrder, type AnyOrder } from "../src/engine/online";
 import { newGame } from "../src/engine/setup";
+import { upgradeState } from "../src/engine/state";
 import { PLAYER_COLOURS } from "../src/engine/rules";
 import type { GameState, PlayerId } from "../src/engine/types";
 
@@ -176,7 +177,9 @@ function must<T>(r: { ok: true; value: T } | { ok: false; error: string }): T {
 }
 
 async function load(d: Deps, id: string): Promise<Game> {
-	return (await d.rpc<Game | null>("online_get", { p_id: id })) ?? stop(NO_GAME);
+	const g = (await d.rpc<Game | null>("online_get", { p_id: id })) ?? stop(NO_GAME);
+	if (g.state) g.state = upgradeState(g.state); // a game begun under earlier rules
+	return g;
 }
 
 function seatOf(g: Game, n: unknown): Seat {

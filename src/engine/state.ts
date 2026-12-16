@@ -96,7 +96,35 @@ export function upgradeState(state: GameState): GameState {
 		g.units = g.units.map((t) => ((t as string) === "lesser_alii" ? "koa" : t));
 	}
 	for (const p of state.players) delete (p as { lesserAliiDeserted?: boolean }).lesserAliiDeserted;
+	comeAshore(state);
 	return state;
+}
+
+// Until 17 Dec 2026 units could stay aboard a waʻa on a beach. Now beaching puts them ashore
+// and takes the moku, so in older games they come ashore here. Orders already submitted for
+// such a waʻa are kept working: its units board again as it launches.
+function comeAshore(state: GameState): void {
+	for (const w of Object.values(state.waa)) {
+		if (w.position.state !== "beached") continue;
+		const at = w.position.moku;
+		const aboard = unitsOnWaa(state, w.id);
+		const holder = state.owner[at];
+		if (!aboard.length || (holder !== null && holder !== w.owner) || unitsInMoku(state, at).some((u) => u.owner !== w.owner)) continue;
+		for (const u of aboard) u.location = { at: "moku", moku: at };
+		state.log.push({ round: state.round, text: `${state.players[w.owner].name}'s ${aboard.length} unit${aboard.length > 1 ? "s" : ""} aboard ${w.name} come ashore at ${MOKU_BY_ID[at].name}${holder === null ? " and take it" : ""} (rule: no one stays aboard a beached waʻa)` });
+		if (holder === null) setOwner(state, at, w.owner);
+		const submitted = state.phase.name === "kauwela" || (state.phase.name === "makahiki" && state.phase.step === "consolidation") ? state.phase.submitted[w.owner] : undefined;
+		const actions = submitted?.waa[w.id];
+		if (!submitted || !actions) continue;
+		const launch = actions.findIndex((a) => a.type === "launch");
+		if (launch < 0) continue;
+		const landed = new Set(actions.slice(0, launch).flatMap((a) => (a.type === "land" ? a.units : [])));
+		const staying = aboard.map((u) => u.id).filter((id) => !landed.has(id));
+		submitted.waa[w.id] = [
+			...(staying.length ? [{ type: "embark" as const, moku: at, units: staying }] : []),
+			...actions.filter((a, i) => !(i < launch && a.type === "land")),
+		];
+	}
 }
 
 export function aliiOf(state: GameState, player: PlayerId): Unit | undefined {

@@ -73,7 +73,10 @@ function check(s: GameState) {
 		if (p.trainingGround) expect(s.owner[p.trainingGround], "training ground in a moku they don't hold").toBe(p.id);
 	}
 	for (const u of Object.values(s.units)) {
-		if (u.location.at === "waa") expect(s.waa[u.location.waa], `unit ${u.id} on missing waʻa`).toBeDefined();
+		if (u.location.at === "waa") {
+			expect(s.waa[u.location.waa], `unit ${u.id} on missing waʻa`).toBeDefined();
+			expect(s.waa[u.location.waa].position.state, `unit ${u.id} aboard a beached waʻa`).toBe("sea");
+		}
 	}
 	for (const m of MOKU) {
 		const owners = new Set(unitsInMoku(s, m.id).map((u) => u.owner));

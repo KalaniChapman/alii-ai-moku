@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { landNeighbours } from "../src/engine/board";
 import { aliiMoveCount, emptyOrders, pendingKauwelaPlayers, previewOrders, submitKauwela, withdrawKauwela } from "../src/engine/kauwela";
 import { submitConsolidation, pendingHiringPlayers, randomHiringOrder, submitHiring } from "../src/engine/makahiki";
-import { addUnit, addWaa, createGame, unitsInMoku, unitsOnWaa } from "../src/engine/state";
+import { addUnit, addWaa, createGame, unitsInMoku, unitsOnWaa, upgradeState } from "../src/engine/state";
 import type { GameState, KauwelaOrders, PlayerId, WaaAction } from "../src/engine/types";
 import { DEFAULT_STANDING } from "../src/engine/battles";
 
@@ -276,6 +276,72 @@ describe("waʻa", () => {
 			// beaching in step 2 finds the shore friendly; beaching in step 1 comes before the march
 			expect(s.waa[w.id].position).toEqual(launchFirst ? { state: "beached", moku: "waianae", sea: "o3" } : { state: "sea", sea: "o3" });
 		}
+	});
+
+	describe("beaching puts everyone ashore", () => {
+		const setup = (owner: number | null, type: "pololu" | "alii" = "pololu") => {
+			const s = oahuGame();
+			s.owner["waianae"] = owner;
+			const w = addWaa(s, "waa", 0, { state: "sea", sea: "o3" });
+			const units = [addUnit(s, type, 0, { at: "waa", waa: w.id }), addUnit(s, "koa", 0, { at: "waa", waa: w.id })];
+			return { s, w, ids: units.map((u) => u.id) };
+		};
+		const beach = { type: "beach" as const, moku: "waianae" };
+		it.each([["unclaimed", null], ["friendly", 0], ["an enemy's, but empty", 1]])("on a shore that is %s, taking the moku, for one action", (_w, owner) => {
+			const { s, w, ids } = setup(owner as number | null);
+			const t = submitAll(s, { 0: { waa: { [w.id]: [beach] }, land: [] } });
+			expect(t.owner["waianae"]).toBe(0);
+			expect(t.waa[w.id].position.state).toBe("beached");
+			for (const id of ids) expect(t.units[id].location).toEqual({ at: "moku", moku: "waianae" });
+		});
+		it("but an empty waʻa takes nothing", () => {
+			const { s, w, ids } = setup(null);
+			for (const id of ids) delete s.units[id];
+			expect(submitAll(s, { 0: { waa: { [w.id]: [beach] }, land: [] } }).owner["waianae"]).toBe(null);
+		});
+		it("and they can march on, or board again and leave", () => {
+			const { s, w, ids } = setup(null);
+			s.owner["waialua"] = null;
+			const on = submitAll(s, { 0: { waa: { [w.id]: [beach] }, land: [{ units: ids, path: ["waialua"], fromLanding: "waianae" }] } });
+			expect(on.units[ids[0]].location).toEqual({ at: "moku", moku: "waialua" });
+			const off = submitAll(s, { 0: { waa: { [w.id]: [beach, { type: "embark", moku: "waianae", units: [ids[0]] }, { type: "launch" }] }, land: [] } });
+			expect(off.units[ids[0]].location).toEqual({ at: "waa", waa: w.id });
+			expect(off.units[ids[1]].location).toEqual({ at: "moku", moku: "waianae" });
+		});
+		it("units told to board a waʻa that never launches stay ashore", () => {
+			const { s, w, ids } = setup(0);
+			const t = submitAll(s, { 0: { waa: { [w.id]: [beach, { type: "embark", moku: "waianae", units: ids }] }, land: [] } });
+			for (const id of ids) expect(t.units[id].location).toEqual({ at: "moku", moku: "waianae" });
+		});
+		it("accepts an older order to land them as well", () => {
+			const { s, w, ids } = setup(null);
+			expect(previewOrders(s, 0, { waa: { [w.id]: [beach, { type: "land", moku: "waianae", units: ids }] }, land: [] }).errors).toEqual([]);
+		});
+		it("a waʻa that beaches beside the one the aliʻi came ashore from still joins its fleet", () => {
+			const { s, w } = setup(0, "alii");
+			const other = addWaa(s, "waa", 0, { state: "sea", sea: "o2" });
+			const p = previewOrders(s, 0, { waa: { [w.id]: [beach], [other.id]: [{ type: "move", to: "o3" }, beach] }, land: [] });
+			expect(p.errors).toEqual([]);
+			expect(p.fleet).toContain(other.id);
+		});
+	});
+
+	it("brings units ashore in a game saved under the old rule, keeping submitted orders working", () => {
+		const s = oahuGame();
+		s.owner["waianae"] = null;
+		const w = addWaa(s, "waa", 0, { state: "beached", moku: "waianae", sea: "o3" });
+		const ids = [0, 1].map(() => addUnit(s, "pololu", 0, { at: "waa", waa: w.id }).id);
+		if (s.phase.name !== "kauwela") throw new Error();
+		s.phase.submitted[0] = { waa: { [w.id]: [{ type: "land", moku: "waianae", units: [ids[0]] }, { type: "launch" }] }, land: [] };
+		const t = upgradeState(structuredClone(s));
+		expect(t.owner["waianae"]).toBe(0);
+		expect(unitsOnWaa(t, w.id)).toEqual([]);
+		expect(t.log.length).toBe(s.log.length + 1);
+		expect(upgradeState(structuredClone(t))).toEqual(t); // once only
+		const r = submitKauwela(t, 1, { waa: {}, land: [] });
+		if (!r.ok) throw new Error(r.error);
+		expect(r.value.units[ids[0]].location).toEqual({ at: "moku", moku: "waianae" });
+		expect(r.value.units[ids[1]].location).toEqual({ at: "waa", waa: w.id });
 	});
 
 	it("loads units at the beach as part of launching, in the same step", () => {

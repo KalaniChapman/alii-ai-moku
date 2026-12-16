@@ -98,7 +98,9 @@ function together(a: WaaPosition, b: WaaPosition): boolean {
 
 function joinFleets(state: GameState, ctx: Ctx): void {
 	for (const w of Object.values(state.waa)) {
-		if (!unitsOnWaa(state, w.id).some((u) => u.type === "alii" && u.owner === w.owner)) continue;
+		// the aliʻi comes ashore when its waʻa beaches; others that beach beside it still join
+		const ashore = w.position.state === "beached" && ctx.aliiAshoreFrom.has(w.id);
+		if (!ashore && !unitsOnWaa(state, w.id).some((u) => u.type === "alii" && u.owner === w.owner)) continue;
 		ctx.fleet.add(w.id);
 		for (const o of Object.values(state.waa)) {
 			if (o.owner === w.owner && together(o.position, w.position)) ctx.fleet.add(o.id);
@@ -148,6 +150,7 @@ export interface Ctx {
 	landMovesUsed: Map<UnitId, number>; // moku marched by each unit this Kauwela
 	attacksUsed: Map<UnitId, number>; // attacks started by each unit this Kauwela
 	fleet: Set<WaaId>; // waʻa in the aliʻi's fleet this Kauwela
+	aliiAshoreFrom: Set<WaaId>; // beached waʻa the aliʻi came ashore from this Kauwela
 	halted: Set<LandMove>; // land moves stopped by contact
 	inland: Map<LandMove, number>; // a march after a landing: moku of the path done so far
 	battles: RegionId[]; // where fighting happened since the last replay frame
@@ -190,6 +193,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 		case "launch": {
 			if (w.position.state !== "beached") return fail(ctx, state, `${who} is already at sea`, step);
 			w.position = { state: "sea", sea: w.position.sea };
+			ctx.aliiAshoreFrom.delete(w.id);
 			log(state, `${who} launches into ${sea(w.position.sea).name}`, step);
 			if (!ctx.strict && !ctx.noCombat) navalContact(state, w, step, ctx.battles, ctx.reports, gateFor(state, ctx));
 			return;
@@ -250,8 +254,18 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 				takeMoku(state, action.moku, pid, step);
 				return;
 			}
+			// On a friendly or empty shore everyone aboard comes ashore as part of beaching, and
+			// the moku is theirs. An empty waʻa takes nothing.
 			w.position = { state: "beached", moku: action.moku, sea: seaId };
-			log(state, `${who} beaches at ${moku(action.moku).name}`, step);
+			const landed = aboard.length ? `, putting ${aboard.length} unit${aboard.length > 1 ? "s" : ""} ashore` : "";
+			log(state, `${who} beaches at ${moku(action.moku).name}${landed}`, step);
+			if (!aboard.length) return;
+			if (aboard.some((u) => u.type === "alii" && u.owner === pid)) ctx.aliiAshoreFrom.add(w.id);
+			for (const u of aboard) {
+				u.location = { at: "moku", moku: action.moku };
+				ctx.cameBySea.add(u.id);
+			}
+			takeMoku(state, action.moku, pid, step);
 			return;
 		}
 		case "embark": {
@@ -279,7 +293,9 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 		case "land": {
 			if (!canReachShore(w, action.moku)) return fail(ctx, state, `${who} cannot reach ${moku(action.moku).name}`, step);
 			const units = action.units.map((id) => state.units[id]).filter((u) => u && u.location.at === "waa" && u.location.waa === w.id);
-			if (units.length < action.units.length) fail(ctx, state, `some units to land are not aboard ${w.name}`, step);
+			// beaching has already put its units ashore: an order to land them there as well is harmless
+			const ashore = w.position.state === "beached" ? action.units.filter((id) => state.units[id]?.owner === pid && state.units[id].location.at === "moku" && (state.units[id].location as { moku: RegionId }).moku === action.moku).length : 0;
+			if (units.length + ashore < action.units.length) fail(ctx, state, `some units to land are not aboard ${w.name}`, step);
 			if (units.length === 0) return;
 			if (ctx.noCombat && enemyUnitsIn(state, action.moku, pid).length > 0) {
 				if (ctx.strict) return fail(ctx, state, `${moku(action.moku).name} is occupied by another player; no landings there in Makahiki`, step);
@@ -315,6 +331,13 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			return;
 		}
 	}
+}
+
+// No one stays aboard a waʻa on a beach: units told to board a waʻa that then didn't launch
+// are back ashore. (Planning previews leave them aboard, as the launch may be the next order.)
+export function backAshore(state: GameState, w: Waa | undefined): void {
+	if (!w || w.position.state !== "beached") return;
+	for (const u of unitsOnWaa(state, w.id)) u.location = { at: "moku", moku: w.position.moku };
 }
 
 // Where a land move sets out from: its aliʻi's moku, or else its first unit's
@@ -455,7 +478,7 @@ function doLandStep(state: GameState, pid: PlayerId, move: LandMove, k: number, 
 }
 
 export function newCtx(strict: boolean): Ctx {
-	return { strict, errors: [], movesUsed: new Map(), actionsUsed: new Map(), cameBySea: new Set(), landMovesUsed: new Map(), attacksUsed: new Map(), fleet: new Set(), halted: new Set(), inland: new Map(), battles: [], reports: [] };
+	return { strict, errors: [], movesUsed: new Map(), actionsUsed: new Map(), cameBySea: new Set(), landMovesUsed: new Map(), attacksUsed: new Map(), fleet: new Set(), aliiAshoreFrom: new Set(), halted: new Set(), inland: new Map(), battles: [], reports: [] };
 }
 
 // Snapshot of where everything is, for replaying a resolution one move at a time
@@ -537,6 +560,7 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 					doWaaAction(state, w, action, ctx, step);
 					joinFleets(state, ctx);
 				}
+				if (!strict) backAshore(state, state.waa[waaId]);
 				mark(step, pid);
 			}
 		}

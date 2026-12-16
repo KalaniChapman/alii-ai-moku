@@ -2565,7 +2565,7 @@ function waaPanel(waaId: WaaId): string {
 	if (w.position.state === "beached") {
 		html += b("launch", "Launch", !full);
 		html += b("embark", "Take units aboard", true); // free while beached: part of launching
-		if (cargo.length) html += b("land", "Put units ashore", !full);
+		if (cargo.length) html += `<p class="hint">Launch to take them to sea. If it doesn't launch, they stay ashore.</p>`;
 		if (!cargo.length) html += b("scuttle", "Scuttle", !full);
 	} else {
 		if (inKauwela()) html += b("move", "Sail…", moves < range);
@@ -2613,6 +2613,15 @@ function ordersList(editable: boolean): string {
 				est = aboard.length
 					? `<div class="hint">Enemy-held: everyone aboard lands and fights.</div>` + estimateText(aboard, a.moku, true) + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "")
 					: `<div class="estimate bad">${emptyBeachNote(waaId, actions, i)}</div>`;
+			}
+			else if (a.type === "beach") {
+				// a friendly or empty shore: everyone aboard comes ashore as it beaches
+				const before = preview({ waa: { [waaId]: actions.slice(0, i) }, land: [] }).state;
+				const aboard = unitsOnWaa(before, waaId);
+				if (aboard.length) est = `<div class="hint">Everyone aboard comes ashore${game.owner[a.moku] === planner ? "" : ` and takes ${moku(a.moku).name}`}.</div>` + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "");
+			}
+			if (a.type === "embark" && i === actions.length - 1 && preview({ waa: { [waaId]: actions }, land: [] }).state.waa[waaId]?.position.state === "beached") {
+				est = `<div class="estimate bad">This waʻa doesn't launch, so these units will stay ashore.</div>`;
 			}
 			return `<li>${describeAction(a)}${x("rm-waa-action", `data-waa="${waaId}" data-i="${i}"`, "Remove this and later steps")}${est}</li>`;
 		}).join("");

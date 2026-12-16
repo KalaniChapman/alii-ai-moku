@@ -15,7 +15,7 @@ import { hasBeach, landNeighbours, moku, MOKU } from "./board";
 import { manaPhase, promoteUnit } from "./mana";
 import { nextFloat, shuffle, type Rng } from "./rng";
 import { HIREABLE_UNITS, UNIT_STATS, VICTORY_MOKU, WAA_STATS, type UnitType, type WaaType } from "./rules";
-import { doWaaAction, fail, newCtx, snapshot, takeMoku, waaSteps, type Ctx } from "./kauwela";
+import { backAshore, doWaaAction, fail, newCtx, snapshot, takeMoku, waaSteps, type Ctx } from "./kauwela";
 import { addUnit, addWaa, aliiOf, clone, computeTurnOrder, log, mokuOwnedBy, unitsInMoku } from "./state";
 import type { GameState, Grant, HiringOrder, KauwelaOrders, PlayerId, Promotion, ReplayFrame, Result, UnitId } from "./types";
 
@@ -52,6 +52,7 @@ function runConsolidation(state: GameState, orders: Record<PlayerId, KauwelaOrde
 			}
 			// loading at the beach comes free with the one action
 			for (const a of waaSteps(w.position, actions).steps.flat()) if (state.waa[waaId]) doWaaAction(state, w, a, ctx, WAA_STEP);
+			if (!strict) backAshore(state, state.waa[waaId]);
 			mark(WAA_STEP, pid);
 		}
 	}

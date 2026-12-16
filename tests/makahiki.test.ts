@@ -94,6 +94,18 @@ describe("Consolidation (the end of the Kauwela)", () => {
 		expect(unitsOnWaa(s, w.id)).toEqual([]);
 	});
 
+	it("puts everyone ashore when a waʻa beaches, taking an unclaimed moku, and they can't also march", () => {
+		const s = makahikiGame();
+		s.owner["ewa"] = null;
+		const w = addWaa(s, "waa", 0, { state: "sea", sea: "o2" });
+		const a = addUnit(s, "pololu", 0, { at: "waa", waa: w.id });
+		const plan: KauwelaOrders = { waa: { [w.id]: [{ type: "beach", moku: "ewa" }] }, land: [] };
+		const t = submitAll2(s, { 0: plan });
+		expect(t.owner["ewa"]).toBe(0);
+		expect(t.units[a.id].location).toEqual({ at: "moku", moku: "ewa" });
+		expect(previewConsolidation(s, 0, { ...plan, land: [{ units: [a.id], path: ["waianae"] }] }).errors.join()).toContain("can't also move by land");
+	});
+
 	it("does not let units put ashore also march", () => {
 		const s = makahikiGame();
 		const w = addWaa(s, "waa", 0, { state: "sea", sea: "o2" });
