@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 16 December 2026 (rev. 28)
+Last updated: 17 December 2026 (rev. 29)
 
 ## Goal
 
@@ -135,7 +135,7 @@ You will need to create these accounts; I can do the rest.
    - Licence: none granted yet (all rights reserved).
    - Sign-in by emailed link or code, and usage records (Supabase): visits, and each game's setup, rounds and ending. The usage report (admins only) is read live each time it is opened or refreshed. A game is recorded only when it is started signed in on the website.
    - Records fixed 16 Dec: the database script grants the website access to the `games` and `visits` tables (needed by Supabase projects made since 30 May 2026); a visit counts only once it is saved; admins see a message when a record can't be saved; signing out and back in keeps the game's record.
-8. **Online** — *built and tested here (16 Dec); goes live once the Supabase steps below are done*
+8. **Online** — *published 17 Dec; first real game and emails still to be checked*
    - The host creates a game on the new-game screen ("Online"), choosing for each seat: me, someone I invite, or the computer. One person can hold several seats (a 2v2 with two people). Invitations go by email or by copied link; each link is for one person. The game starts when everyone has joined, or sooner if the host chooses (the computer keeps empty seats until their players arrive).
    - The server (`server/`, one Supabase Edge Function called "game") holds the game, checks every order, and resolves once all are in. Each browser gets only that player's view: not the dice, nor others' orders, standing orders or Makahiki reports. Fresh dice are drawn for every resolution, so they can't be worked out from earlier rolls.
    - The page checks for changes every 15 seconds; replays not yet seen play on return (the last three at most). Unsubmitted orders are kept in that browser.
