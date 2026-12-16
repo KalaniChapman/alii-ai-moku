@@ -112,7 +112,7 @@ let mode:
 	| { kind: "idle" }
 	| { kind: "path"; units: UnitId[]; from: RegionId; path: RegionId[]; limit: number; fromLanding?: boolean }
 	| { kind: "waaTarget"; waa: WaaId; op: "move" | "beach" | "embark" | "land" }
-	| { kind: "waaUnits"; waa: WaaId; op: "embark" | "land"; moku: RegionId }
+	| { kind: "waaUnits"; waa: WaaId; op: "embark" | "land" | "launch"; moku: RegionId }
 	| { kind: "place"; what: "unit"; type: UnitType }
 	| { kind: "place"; what: "waa"; type: WaaType; moku?: RegionId } // moku: chosen, now choosing its beach
 	| { kind: "place"; what: "ground" }
@@ -669,7 +669,7 @@ function landMovable(mokuId: RegionId): Unit[] {
 }
 
 // Units a waʻa could take aboard from a moku, or put ashore, at the end of its current plan
-function waaUnitPool(waaId: WaaId, op: "embark" | "land", mokuId: RegionId): Unit[] {
+function waaUnitPool(waaId: WaaId, op: "embark" | "land" | "launch", mokuId: RegionId): Unit[] {
 	const after = navalPreview();
 	if (op === "land") return unitsOnWaa(after, waaId);
 	// units may march first and then go aboard: use the board with the land moves played out
@@ -1733,18 +1733,21 @@ function handleAction(act: string, data: DOMStringMap): void {
 			const waaId = selectedWaa!;
 			const w = navalPreview().waa[waaId];
 			if (!w) break;
-			if (op === "launch") addWaaAction(waaId, { type: "launch" });
-			else if (op === "scuttle") addWaaAction(waaId, { type: "scuttle" });
-			else if ((op === "embark" || op === "land") && w.position.state === "beached") {
-				picks = {};
-				mode = { kind: "waaUnits", waa: waaId, op, moku: w.position.moku };
-			} else mode = { kind: "waaTarget", waa: waaId, op: op as "move" | "beach" | "embark" | "land" };
+			if (op === "launch" && w.position.state === "beached") {
+				// launching asks who to take, if there is anyone there to take
+				if (waaUnitPool(waaId, "launch", w.position.moku).length) {
+					picks = {};
+					mode = { kind: "waaUnits", waa: waaId, op, moku: w.position.moku };
+				} else addWaaAction(waaId, { type: "launch" });
+			} else if (op === "scuttle") addWaaAction(waaId, { type: "scuttle" });
+			else mode = { kind: "waaTarget", waa: waaId, op: op as "move" | "beach" | "embark" | "land" };
 			break;
 		}
 		case "units-confirm": {
 			if (mode.kind !== "waaUnits") break;
 			const units = pickedUnits(waaUnitPool(mode.waa, mode.op, mode.moku));
-			if (units.length) addWaaAction(mode.waa, { type: mode.op, moku: mode.moku, units });
+			if (units.length) addWaaAction(mode.waa, { type: mode.op === "launch" ? "embark" : mode.op, moku: mode.moku, units });
+			if (mode.op === "launch") addWaaAction(mode.waa, { type: "launch" });
 			mode = { kind: "idle" };
 			picks = {};
 			break;
@@ -2457,6 +2460,19 @@ function modePanel(): string {
 	}
 	if (mode.kind === "waaUnits") {
 		const pool = waaUnitPool(mode.waa, mode.op, mode.moku);
+		if (mode.op !== "land") {
+			// boarding: at the beach it's part of launching
+			const w = navalPreview().waa[mode.waa];
+			const room = w ? WAA_STATS[w.type].capacity - unitsOnWaa(navalPreview(), mode.waa).length : 0;
+			const n = pickedUnits(pool).length;
+			const over = n > room;
+			const launching = mode.op === "launch";
+			if (launching || pool.length) {
+				return `<div class="mode"><p><b>${launching ? `Launch from ${moku(mode.moku).name}: take anyone aboard?` : `Take aboard from ${moku(mode.moku).name}`}</b></p>${counterRows(pool)}
+					<p class="hint">${over ? `<b>Too many: room for ${room}.</b>` : `${n} of ${room} places filled.`}</p>
+					<button data-act="units-confirm" ${over || (!launching && !n) ? "disabled" : ""}>${launching ? (n ? `Launch with ${n} unit${n > 1 ? "s" : ""}` : "Launch empty") : "Confirm"}</button> <button data-act="cancel">Cancel</button></div>`;
+			}
+		}
 		const verb = mode.op === "embark" ? `Take aboard from ${moku(mode.moku).name}` : `Put ashore at ${moku(mode.moku).name}`;
 		if (pool.length === 0) return `<div class="mode"><p>No units available.</p><button data-act="cancel">Back</button></div>`;
 		return `<div class="mode"><p><b>${verb}</b></p>${counterRows(pool)}
@@ -2563,9 +2579,7 @@ function waaPanel(waaId: WaaId): string {
 	html += `<p class="hint">${full ? "No actions left; it can still sail if it has moves." : "Add the next step:"}</p><div class="buttons">`;
 	const b = (op: string, label: string, enabled = true) => `<button data-act="waa" data-op="${op}" ${enabled ? "" : "disabled"}>${label}</button>`;
 	if (w.position.state === "beached") {
-		html += b("launch", "Launch", !full);
-		html += b("embark", "Take units aboard", true); // free while beached: part of launching
-		if (cargo.length) html += `<p class="hint">Launch to take them to sea. If it doesn't launch, they stay ashore.</p>`;
+		html += b("launch", "Launch…", !full); // asks who to take aboard
 		if (!cargo.length) html += b("scuttle", "Scuttle", !full);
 	} else {
 		if (inKauwela()) html += b("move", "Sail…", moves < range);
@@ -2602,6 +2616,14 @@ function ordersList(editable: boolean): string {
 		const w = game.waa[waaId];
 		const steps = actions.map((a, i) => {
 			let est = "";
+			// boarding at the beach is part of launching, so the two show as one line
+			if (a.type === "embark" && actions.slice(i).find((x) => x.type !== "embark")?.type === "launch") return "";
+			if (a.type === "launch") {
+				let first = i;
+				while (first > 0 && actions[first - 1].type === "embark") first--;
+				const units = actions.slice(first, i).flatMap((x) => (x.type === "embark" ? x.units : []));
+				if (units.length) return `<li>Launch with ${tally(units.map((id) => game.units[id]))}${x("rm-waa-action", `data-waa="${waaId}" data-i="${first}"`, "Remove this and later steps")}</li>`;
+			}
 			if (inKauwela() && a.type === "land") {
 				est = estimateText(a.units.map((id) => game.units[id]).filter(Boolean), a.moku, true);
 				if (editable) est += inlandButton(a.units, a.moku);

@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 17 December 2026 (rev. 30)
+Last updated: 17 December 2026 (rev. 31)
 
 ## Goal
 
@@ -31,7 +31,7 @@ open a link, submit their orders, and can watch the board at any time.
 | Watching results | Kauwela and Makahiki play back one move at a time (or whole steps, by toggle), pieces sliding between positions. Battles: the map zooms in and a battle box plays the fight phase by phase: unit tiles for each side, every die shown, hits lit, casualties struck out, with a dice log; the outcome stays hidden until the box closes. Pause, step, speed, skip, replay. | Requested 9 Dec. Battle box modelled on the Shogun calculator's play-by-play. |
 | Combat chart | Revised chart (9 Dec), replacing 4.2's: Ihe 8+, Maʻa 7+, Pīkoi trip 8+ then kill 5+, Pololū 9+, Koa 7+, Lua 6+, aliʻi 6+ (7+ missile in round 1), on a d12. At sea: each value +1, one shot a round, a hit kills; pīkoi don't trip at sea. | The 4.2 document's naval percentages are retired. |
 | Beaching on an enemy-held shore | A landing in force: everyone aboard comes ashore and fights (free attack applies). An empty waʻa won't beach there unless the shore is clear of enemy units by the time its beach order comes up (waʻa act before marches within a step, so a march must clear it in an earlier step); the order isn't retried. None in Makahiki. | Confirmed 9 Dec: any landing in enemy territory is an invasion. |
-| Beaching puts everyone ashore | On a friendly, unclaimed or undefended shore, beaching lands everyone aboard as part of the same action, and the moku is taken. No one stays aboard a beached waʻa: units told to board one that then doesn't launch stay ashore. An empty waʻa takes nothing. Units that land this way can march on in the Kauwela (not in consolidation). Boarding while beached stays free as part of launching; boarding from the sea zone stays one action. | Decided 17 Dec (first seen in the 2v2: a loaded waʻa beached at unclaimed Niʻihau without taking it). Games begun earlier are corrected when opened. |
+| Beaching puts everyone ashore | On a friendly, unclaimed or undefended shore, beaching lands everyone aboard as part of the same action, and the moku is taken. No one stays aboard a beached waʻa: units told to board one that then doesn't launch stay ashore. An empty waʻa takes nothing. Units that land this way can march on in the Kauwela (not in consolidation). Boarding while beached is free and part of launching: the Launch button asks who to take; boarding from the sea zone stays one action. | Decided 17 Dec (first seen in the 2v2: a loaded waʻa beached at unclaimed Niʻihau without taking it). Games begun earlier are corrected when opened. |
 | Scuttling wa'a | A planning order: destroy one of your own beached wa'a | Confirmed 8 Dec. Rare, but lets a defender keep wa'a out of an attacker's hands. |
 | Landing free attack | A full round for the defenders (missile and melee). An aliʻi in it shoots in the free attack and again in the first normal round. | Confirmed 10 Dec. Landing against a prepared defender needs numbers (roughly 1.5× for even odds). |
 | Lua | Improve by round on land: 6+, 5+, 4+, 3+ | Confirmed 10 Dec: rare, late-game units; represents training and stamina. |
