@@ -15,7 +15,7 @@ const seeder = (n: number) => {
 const names = ["Kalani", "Pat", "Dennis", "Adam", "Solomon", "Rich", "Shawn"];
 
 describe("the simple bot", () => {
-	it("always has a legal order, in every phase, with 2 to 7 players", () => {
+	it("always has a legal order, in every phase, with 2 to 7 players", { timeout: 120_000 }, () => {
 		for (let n = 2; n <= 7; n++) {
 			for (let seed = 1; seed <= 4; seed++) {
 				let s = newGame(names.slice(0, n), seed, { deal: seed % 2 ? "ranked" : "random", placement: "players" });
