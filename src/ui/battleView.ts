@@ -19,7 +19,7 @@ function esc(s: string): string {
 
 // Icon images: same files as the board's. (Written as a template so the single-file
 // preview build can swap in the inlined images.)
-function iconUrl(icon: string): string {
+export function iconUrl(icon: string): string {
 	return `units/${icon}.png`;
 }
 

@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 17 December 2026 (rev. 31)
+Last updated: 17 December 2026 (rev. 32)
 
 ## Goal
 
@@ -32,6 +32,7 @@ open a link, submit their orders, and can watch the board at any time.
 | Combat chart | Revised chart (9 Dec), replacing 4.2's: Ihe 8+, Maʻa 7+, Pīkoi trip 8+ then kill 5+, Pololū 9+, Koa 7+, Lua 6+, aliʻi 6+ (7+ missile in round 1), on a d12. At sea: each value +1, one shot a round, a hit kills; pīkoi don't trip at sea. | The 4.2 document's naval percentages are retired. |
 | Beaching on an enemy-held shore | A landing in force: everyone aboard comes ashore and fights (free attack applies). An empty waʻa won't beach there unless the shore is clear of enemy units by the time its beach order comes up (waʻa act before marches within a step, so a march must clear it in an earlier step); the order isn't retried. None in Makahiki. | Confirmed 9 Dec: any landing in enemy territory is an invasion. |
 | Beaching puts everyone ashore | On a friendly, unclaimed or undefended shore, beaching lands everyone aboard as part of the same action, and the moku is taken. No one stays aboard a beached waʻa: units told to board one that then doesn't launch stay ashore. An empty waʻa takes nothing. Units that land this way can march on in the Kauwela (not in consolidation). Boarding while beached is free and part of launching: the Launch button asks who to take; boarding from the sea zone stays one action. | Decided 17 Dec (first seen in the 2v2: a loaded waʻa beached at unclaimed Niʻihau without taking it). Games begun earlier are corrected when opened. |
+| Giving orders | Clicking a moku or a waʻa opens its orders window at the lower left; the map stays live. Units move between two boxes (staying / moving, ashore / aboard) with a click. Places they can go are highlighted, and clicking one gives the order straight away; a shore asks whether to beach, put some ashore or take units aboard. Units picked in a moku board a waʻa when it's clicked. "Done" keeps the orders, "Undo all" puts them back as they were when the window opened. New orders light up and fade in the list. Defence settings stay in the moku's window, folded away. | Decided 17 Dec, after a playtester couldn't get units into a waʻa (clicking the waʻa dropped the units already picked). |
 | Scuttling wa'a | A planning order: destroy one of your own beached wa'a | Confirmed 8 Dec. Rare, but lets a defender keep wa'a out of an attacker's hands. |
 | Landing free attack | A full round for the defenders (missile and melee). An aliʻi in it shoots in the free attack and again in the first normal round. | Confirmed 10 Dec. Landing against a prepared defender needs numbers (roughly 1.5× for even odds). |
 | Lua | Improve by round on land: 6+, 5+, 4+, 3+ | Confirmed 10 Dec: rare, late-game units; represents training and stamina. |
@@ -148,6 +149,7 @@ You will need to create these accounts; I can do the rest.
    - The simple bot — *done (16 Dec)*: holds its ground under the player's own standing orders, brings spare units up to its borders in consolidation, hires pololū and koa and places them where it's most exposed. Never attacks or expands. With only computers left to move, a game rests.
    - Next: a land bot using the attack odds, then one that uses the sea; and the single-player demo.
 10. **Polish**
+   - Orders window, new-order highlight, order-to-route highlight, bigger waʻa — *built 17 Dec*
    - Replay pacing: quicker for uneventful moves (optional)
    - Mobile layout (deferred 11 Dec: a laptop is assumed for playing moves)
 

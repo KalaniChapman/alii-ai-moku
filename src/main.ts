@@ -23,7 +23,7 @@ import { addUnit, addWaa, aliiOf, clone, mokuOwnedBy, upgradeState, unitsInMoku,
 import type { BattleReport, DuelChallenge, GameOptions, GameState, HiringOrder, InvadedResponse, KauwelaOrders, LandMove, NavalStance, PlayerId, ReplayFrame, SetupOrder, StandingOrders, Unit, UnitId, WaaAction, WaaId } from "./engine/types";
 import { makeCloud, type GameProgress, type UsageReport } from "./cloud";
 import { gamesDialog, joinDialog, lobbyDialog, onlinePanel, type GameRow, type GameView, type JoinInfo } from "./ui/onlineView";
-import { BattleBox, regionBox } from "./ui/battleView";
+import { BattleBox, iconUrl, regionBox } from "./ui/battleView";
 import { beachPoint, fullView, iconFor, labelPoint, renderBoard, startMovers, waaIcon, waaPoint, type Mover, type Route, type ViewBox } from "./ui/boardView";
 import "./style.css";
 
@@ -110,14 +110,19 @@ let selectedWaa: WaaId | null = null;
 let picks: Partial<Record<UnitType, number>> = {};
 let mode:
 	| { kind: "idle" }
-	| { kind: "path"; units: UnitId[]; from: RegionId; path: RegionId[]; limit: number; fromLanding?: boolean }
-	| { kind: "waaTarget"; waa: WaaId; op: "move" | "beach" | "embark" | "land" }
-	| { kind: "waaUnits"; waa: WaaId; op: "embark" | "land" | "launch"; moku: RegionId }
+	| { kind: "path"; units: UnitId[]; from: RegionId; path: RegionId[]; limit: number; fromLanding?: boolean; waa?: WaaId }
+	| { kind: "waaShore"; waa: WaaId; moku: RegionId } // at sea, a shore chosen: beach, land some, or take some aboard?
+	| { kind: "waaUnits"; waa: WaaId; op: "embark" | "land"; moku: RegionId }
 	| { kind: "place"; what: "unit"; type: UnitType }
 	| { kind: "place"; what: "waa"; type: WaaType; moku?: RegionId } // moku: chosen, now choosing its beach
 	| { kind: "place"; what: "ground" }
 	| { kind: "place"; what: "setup"; type: UnitType } // a starting unit
 	| { kind: "place"; what: "alii"; moku?: RegionId } = { kind: "idle" }; // moku: chosen, now choosing its waʻa's beach
+// the orders window: the orders as they were when it opened, for taking changes back
+let windowStart: KauwelaOrders | null = null;
+let windowNote: string | null = null; // a one-time remark in the window
+let defenceOpen = false; // "If enemies land here" expanded
+let stanceOpen = false; // "If it meets enemy waʻa" expanded
 let confirming = false; // review-and-submit dialog open
 let standingOpen = false; // standing orders section expanded
 let alertBox: string | null = null;
@@ -642,6 +647,7 @@ function resetSelection(): void {
 	selectedWaa = null;
 	picks = {};
 	mode = { kind: "idle" };
+	windowNote = null;
 }
 
 // ---------- derived views of the plan ----------
@@ -669,7 +675,7 @@ function landMovable(mokuId: RegionId): Unit[] {
 }
 
 // Units a waʻa could take aboard from a moku, or put ashore, at the end of its current plan
-function waaUnitPool(waaId: WaaId, op: "embark" | "land" | "launch", mokuId: RegionId): Unit[] {
+function waaUnitPool(waaId: WaaId, op: "embark" | "land", mokuId: RegionId): Unit[] {
 	const after = navalPreview();
 	if (op === "land") return unitsOnWaa(after, waaId);
 	// units may march first and then go aboard: use the board with the land moves played out
@@ -751,17 +757,11 @@ function targetsForMode(): Set<RegionId> {
 	}
 	if (mode.kind === "path" || pickedHere().length) {
 		const last = mode.kind === "path" ? (mode.path.length ? mode.path[mode.path.length - 1] : mode.from) : selectedMoku!;
-		for (const n of landNeighbours(last)) {
-			// consolidation can't enter moku occupied by another player
-			if (inConsolidation() && unitsInMoku(game, n).some((u) => u.owner !== planner)) continue;
-			t.add(n);
-		}
-	} else if (mode.kind === "waaTarget") {
-		const w = navalPreview().waa[mode.waa];
-		if (!w || w.position.state !== "sea") return t;
-		const seaId = w.position.sea;
-		if (mode.op === "move") for (const n of seaNeighbours(seaId)) t.add(n);
-		else for (const m of MOKU) if (hasBeach(m.id, seaId)) t.add(m.id);
+		for (const n of landTargets(last)) t.add(n);
+	} else if (mode.kind === "waaShore" || mode.kind === "waaUnits") t.add(mode.moku);
+	else if (mode.kind === "idle" && selectedWaa && canPlan()) {
+		const d = waaDestinations(selectedWaa);
+		for (const x of [...d.seas, ...d.shores]) t.add(x);
 	}
 	return t;
 }
@@ -770,11 +770,11 @@ function routes(): Route[] {
 	if (planner === null || handover !== null || inDraft() || inSetup()) return [];
 	const out: Route[] = [];
 	const colour = game.players[planner].colour;
-	for (const m of draft().land) {
+	for (const [i, m] of draft().land.entries()) {
 		const u = game.units[m.units[0]];
 		const start = m.fromLanding ?? (u && u.location.at === "moku" ? u.location.moku : null);
 		if (!start) continue;
-		out.push({ colour, points: [labelPoint(start), ...m.path.map(labelPoint)] });
+		out.push({ key: `land:${i}`, colour, points: [labelPoint(start), ...m.path.map(labelPoint)] });
 	}
 	for (const [waaId, actions] of Object.entries(draft().waa)) {
 		const w = game.waa[waaId];
@@ -790,7 +790,7 @@ function routes(): Route[] {
 				pts.push(labelPoint(seaId));
 			} else if (a.type === "beach") pts.push(beachPoint(a.moku, seaId));
 		}
-		out.push({ colour, points: pts, dashed: true });
+		out.push({ key: `waa:${waaId}`, colour, points: pts, dashed: true });
 	}
 	return out;
 }
@@ -859,31 +859,273 @@ function onRegionClick(id: RegionId): void {
 		}
 		return draw();
 	}
-	if (mode.kind === "waaTarget") {
-		if (!targetsForMode().has(id)) return;
-		const { waa, op } = mode;
-		if (op === "move") {
-			addWaaAction(waa, { type: "move", to: id });
-			mode = { kind: "idle" };
-		} else if (op === "beach") {
-			addWaaAction(waa, { type: "beach", moku: id });
-			mode = { kind: "idle" };
-		} else {
-			picks = {};
-			mode = { kind: "waaUnits", waa, op, moku: id };
-		}
+	if (mode.kind === "idle" && selectedWaa && targetsForMode().has(id)) {
+		sendWaa(selectedWaa, id);
 		return draw();
 	}
 	resetSelection();
 	selectedMoku = id;
+	openWindow();
 	draw();
 }
 
 function onWaaClick(id: WaaId): void {
 	if (playback || confirming || newGameOpen || handover !== null) return;
+	const chosen = pickedHere().length ? { ...picks } : null;
+	const from = selectedMoku;
 	resetSelection();
 	selectedWaa = id;
+	openWindow();
+	if (chosen && from) boardChosen(id, from, chosen);
 	draw();
+}
+
+// ---------- the orders window ----------
+// Click a moku or a waʻa and its window opens at the lower left of the map. The map stays
+// live: places the units or the waʻa can go are highlighted, and clicking one gives the order.
+
+const canPlan = () => planner !== null && handover === null && !playback && (inKauwela() || inConsolidation()) && !isSubmitted(planner);
+
+function openWindow(): void {
+	windowNote = null;
+	windowStart = canPlan() ? structuredClone(draft()) : null;
+}
+
+function windowChanged(): boolean {
+	return windowStart !== null && JSON.stringify([windowStart.land, windowStart.waa]) !== JSON.stringify([draft().land, draft().waa]);
+}
+
+function waaRoom(waaId: WaaId): number {
+	const after = navalPreview();
+	const w = after.waa[waaId];
+	return w ? WAA_STATS[w.type].capacity - unitsOnWaa(after, waaId).length : 0;
+}
+
+// Units picked in a moku, then a waʻa clicked: they're going aboard
+function boardChosen(waaId: WaaId, from: RegionId, chosen: typeof picks): void {
+	const w = navalPreview().waa[waaId];
+	if (!w || w.owner !== planner || !canPlan()) return;
+	const here = w.position.state === "beached" ? w.position.moku === from : hasBeach(from, w.position.sea);
+	if (!here) {
+		windowNote = `${w.name} isn't at ${moku(from).name}, so those units can't board it.`;
+		return;
+	}
+	if (w.position.state === "sea") {
+		if (waaActionsLeft(waaId) < 1) {
+			windowNote = `${w.name} has no actions left to take units aboard.`;
+			return;
+		}
+		mode = { kind: "waaUnits", waa: waaId, op: "embark", moku: from };
+	}
+	const pool = waaUnitPool(waaId, "embark", from);
+	let room = waaRoom(waaId);
+	let left = 0;
+	for (const t of UNIT_ORDER) {
+		const want = Math.min(chosen[t] ?? 0, pool.filter((u) => u.type === t).length);
+		const n = Math.min(want, room);
+		if (n) picks[t] = n;
+		room -= n;
+		left += want - n;
+	}
+	if (left) windowNote = `${w.name} is full: ${left} unit${left > 1 ? "s" : ""} won't fit.`;
+}
+
+function waaActionsLeft(waaId: WaaId): number {
+	const after = navalPreview();
+	const w = after.waa[waaId];
+	if (!w) return 0;
+	const limit = inKauwela() ? waaActionLimit(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? [])) : 1;
+	return limit - waaActionsPlanned(waaId);
+}
+
+// Where a waʻa could go next, from where its orders so far leave it
+function waaDestinations(waaId: WaaId): { seas: RegionId[]; shores: RegionId[] } {
+	const after = navalPreview();
+	const w = after.waa[waaId];
+	if (!w || w.owner !== planner) return { seas: [], shores: [] };
+	const at = w.position.sea;
+	const canAct = waaActionsLeft(waaId) > 0;
+	const canSail = inKauwela() && waaMovesPlanned(waaId) < waaRange(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? []));
+	if (w.position.state === "beached") return { seas: canAct ? [at, ...(canSail ? seaNeighbours(at) : [])] : [], shores: [] };
+	return { seas: canSail ? [...seaNeighbours(at)] : [], shores: canAct ? MOKU.filter((m) => hasBeach(m.id, at)).map((m) => m.id) : [] };
+}
+
+// Launch with whoever has been picked to go aboard
+function launchWaa(waaId: WaaId): void {
+	const w = navalPreview().waa[waaId];
+	if (w?.position.state !== "beached") return;
+	const units = pickedUnits(waaUnitPool(waaId, "embark", w.position.moku));
+	if (units.length) addWaaAction(waaId, { type: "embark", moku: w.position.moku, units });
+	addWaaAction(waaId, { type: "launch" });
+	picks = {};
+}
+
+// A highlighted place clicked: launch, sail, or go to a shore
+function sendWaa(waaId: WaaId, to: RegionId): void {
+	const w = navalPreview().waa[waaId];
+	if (!w) return;
+	windowNote = null;
+	if (region(to).kind === "sea") {
+		if (w.position.state === "beached") launchWaa(waaId);
+		if (to !== w.position.sea) addWaaAction(waaId, { type: "move", to });
+		return;
+	}
+	const cargo = unitsOnWaa(navalPreview(), waaId);
+	// with no one to put ashore or take aboard, going to a shore can only mean beaching
+	if (!cargo.length && !waaUnitPool(waaId, "embark", to).length) addWaaAction(waaId, { type: "beach", moku: to });
+	else mode = { kind: "waaShore", waa: waaId, moku: to };
+}
+
+// Take back a waʻa's last step (launching and the boarding that goes with it are one step)
+function undoWaaStep(waaId: WaaId): void {
+	const list = draft().waa[waaId];
+	if (!list) return;
+	if (list.pop()?.type === "launch") while (list[list.length - 1]?.type === "embark") list.pop();
+	if (!list.length) delete draft().waa[waaId];
+}
+
+function unitTile(t: UnitType, n: number, delta: 1 | -1, max: number, room: number, disabled: boolean): string {
+	const name = UNIT_STATS[t].name;
+	return `<button class="tile" data-act="pick" data-type="${t}" data-delta="${delta}" data-max="${max}" data-room="${room}" ${disabled ? "disabled" : ""} title="${delta > 0 ? "Choose" : "Put back"} one ${name}"><i class="ic ic-${t}"></i>${name}${n > 1 ? ` <b>×${n}</b>` : ""}</button>`;
+}
+
+// Two boxes side by side: click a unit to move it across
+function transfer(pool: Unit[], left: string, right: string, room: number, aboard: Unit[] = []): string {
+	const count = (list: Unit[], t: UnitType) => list.filter((u) => u.type === t).length;
+	const chosen = pickedUnits(pool).length;
+	const full = chosen >= room;
+	const l = UNIT_ORDER.filter((t) => count(pool, t) > (picks[t] ?? 0)).map((t) => unitTile(t, count(pool, t) - (picks[t] ?? 0), 1, count(pool, t), room, full)).join("");
+	const x = UNIT_ORDER.filter((t) => Math.min(picks[t] ?? 0, count(pool, t))).map((t) => unitTile(t, Math.min(picks[t]!, count(pool, t)), -1, count(pool, t), room, false)).join("");
+	const already = aboard.length ? `<p class="hint">${tally(aboard)}</p>` : "";
+	const counts = Object.fromEntries(UNIT_ORDER.filter((t) => count(pool, t)).map((t) => [t, count(pool, t)]));
+	return `<div class="transfer"><div><h4>${left}</h4>${l || `<p class="hint">No one</p>`}${l && !full ? `<button class="link" data-act="pick-all" data-room="${room}" data-counts='${JSON.stringify(counts)}'>All →</button>` : ""}</div>
+		<div class="to"><h4>${right}</h4>${already}${x || (already ? "" : `<p class="hint">Click units to add them</p>`)}${x ? `<button class="link" data-act="pick-none">← None</button>` : ""}</div></div>`;
+}
+
+const chips = (act: string, ids: RegionId[], enabled = true): string =>
+	ids.map((id) => {
+		const foe = region(id).kind === "moku" && unitsInMoku(game, id).some((u) => u.owner !== planner);
+		return `<button class="chip ${foe ? "foe" : ""}" data-act="${act}" data-id="${id}" ${enabled ? "" : "disabled"} ${foe ? `title="Enemy units are there"` : ""}>${region(id).name}${foe ? " ⚔" : ""}</button>`;
+	}).join("");
+
+function ordersWindow(): string {
+	if (!canPlan() || confirming || newGameOpen) return "";
+	const body = windowBody();
+	if (!body) return "";
+	const errors = planErrors();
+	const changed = windowChanged();
+	return `<div class="ow-head"><h3>${body.title}</h3><button class="ow-close" data-act="ow-done" aria-label="Close" title="Close (orders are kept)">✕</button></div>
+		<div class="ow-body">${windowNote ? `<div class="notice"><p>${esc(windowNote)}</p></div>` : ""}${body.html}
+		${errors.length ? `<div class="errors">${errors.map((e) => `<p>${esc(e)}</p>`).join("")}</div>` : ""}</div>
+		<div class="ow-foot">${changed ? `<button data-act="ow-cancel" title="Put the orders back as they were when this window opened">Undo all</button>` : ""}<button class="primary" data-act="ow-done">Done</button></div>`;
+}
+
+function windowBody(): { title: string; html: string } | null {
+	if (mode.kind === "path") return { title: mode.fromLanding ? `Marching on from ${moku(mode.from).name}` : `March from ${moku(mode.from).name}`, html: pathBody(mode) };
+	if (selectedWaa && game.waa[selectedWaa]) return { title: `Waʻa ${esc(game.waa[selectedWaa].name)}`, html: waaBody(selectedWaa) };
+	if (selectedMoku && region(selectedMoku).kind === "moku") return { title: moku(selectedMoku).name, html: mokuBody(selectedMoku) };
+	return null;
+}
+
+function pathBody(m: Extract<typeof mode, { kind: "path" }>): string {
+	const left = m.limit - m.path.length;
+	let html = `<p>${tally(m.units.map((id) => game.units[id]))}</p><p class="ow-route">${[m.from, ...m.path].map((x) => moku(x).name).join(" → ")}</p>`;
+	const here = m.path[m.path.length - 1];
+	// an aliʻi gathers up units on its way
+	if (!m.fromLanding && here && left > 0 && m.units.some((id) => game.units[id]?.type === "alii")) {
+		const pool = landMovable(here).filter((u) => !m.units.includes(u.id));
+		if (pool.length) html += `<h4>Gather units in ${moku(here).name}?</h4>${transfer(pool, "Staying", "Joining", 99)}<button data-act="path-join" ${pickedUnits(pool).length ? "" : "disabled"}>Add to the march</button>`;
+	}
+	html += `<h4>${m.path.length ? "March on to" : "March to"} <span class="stat">(${left} move${left === 1 ? "" : "s"} left)</span></h4><div class="chips">${chips("go", [...targetsForMode()])}</div>`;
+	if (m.fromLanding) html += `<p class="hint">Marching into enemy-held moku needs attacks to spare: the landing used one if it was opposed.</p>`;
+	return html + `<div class="buttons">${m.path.length ? `<button data-act="path-done">Stop at ${moku(here).name}</button>` : ""}<button data-act="cancel">Back</button></div>`;
+}
+
+function waaBody(waaId: WaaId): string {
+	const actual = game.waa[waaId];
+	if (actual.owner !== planner) return `<p class="hint">Belongs to ${esc(game.players[actual.owner].name)}.</p>`;
+	const after = navalPreview();
+	const w = after.waa[waaId];
+	const actions = draft().waa[waaId] ?? [];
+	const voyage = actions.length ? `<h4>Voyage</h4><ol class="steps voyage">${voyageSteps(waaId, actions, true)}</ol><button class="link" data-act="ow-undo">Undo the last step</button>` : "";
+	if (!w) return voyage;
+	const cargo = unitsOnWaa(after, waaId);
+	const capacity = WAA_STATS[w.type].capacity;
+	if (mode.kind === "waaUnits") {
+		const boarding = mode.op === "embark";
+		const at = moku(mode.moku).name;
+		const pool = waaUnitPool(waaId, mode.op, mode.moku);
+		const n = pickedUnits(pool).length;
+		return voyage + (boarding ? transfer(pool, `In ${at}`, `Going aboard ${cargo.length + n}/${capacity}`, waaRoom(waaId), cargo) : transfer(pool, "Staying aboard", `Ashore at ${at}`, 99))
+			+ `<div class="buttons"><button class="go" data-act="units-confirm" ${n ? "" : "disabled"}>${boarding ? `Take ${n || ""} aboard` : `Put ${n || ""} ashore`}</button><button data-act="cancel">Back</button></div>`;
+	}
+	if (mode.kind === "waaShore") {
+		const m = mode.moku;
+		const foe = unitsInMoku(game, m).some((u) => u.owner !== planner);
+		const b = (op: string, label: string, note: string) => `<button class="choice" data-act="waa-shore" data-op="${op}"><b>${label}</b><span>${note}</span></button>`;
+		let html = voyage + `<h4>At ${moku(m).name}</h4>`;
+		html += b("beach", "Beach here", cargo.length ? (foe ? "Everyone aboard lands and fights" : "Everyone aboard comes ashore") : foe ? "Only if the shore has been cleared" : "The waʻa comes ashore, empty");
+		if (cargo.length) html += b("land", "Put some ashore…", "The waʻa stays at sea");
+		if (waaUnitPool(waaId, "embark", m).length && waaRoom(waaId) > 0) html += b("embark", "Take units aboard…", "The waʻa stays at sea");
+		return html + `<div class="buttons"><button data-act="cancel">Back</button></div>`;
+	}
+	const d = waaDestinations(waaId);
+	const acts = waaActionsPlanned(waaId);
+	const limit = acts + waaActionsLeft(waaId);
+	const moves = waaMovesPlanned(waaId);
+	const range = inKauwela() ? waaRange(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? [])) : 0;
+	const budget = `<p class="stat">${inKauwela() ? `${acts} of ${limit} actions used · sailed ${moves} of ${range}` : `${acts} of 1 action used · no sailing in consolidation`}</p>`;
+	let html = voyage;
+	if (w.position.state === "beached") {
+		const at = w.position.moku;
+		if (d.seas.length) {
+			const pool = waaUnitPool(waaId, "embark", at);
+			const n = pickedUnits(pool).length;
+			html += transfer(pool, `In ${moku(at).name}`, `Aboard ${cargo.length + n}/${capacity}`, waaRoom(waaId), cargo);
+			html += `<div class="buttons"><button class="go" data-act="waa-launch">${n ? `Launch with ${n} unit${n > 1 ? "s" : ""}` : "Launch empty"}</button>${cargo.length ? "" : `<button data-act="waa-scuttle" title="Destroy this waʻa so no one can capture it">Scuttle</button>`}</div>`;
+			if (d.seas.length > 1) html += `<p class="hint">…or click a highlighted sea zone to launch and sail there.</p>`;
+		} else html += `<p class="hint">Beached at ${moku(at).name}, with no actions left.</p>`;
+	} else {
+		html += `<p>At sea in ${region(w.position.sea).name}. Aboard (${cargo.length}/${capacity}): ${cargo.length ? tally(cargo) : "no one"}.</p>`;
+		if (d.seas.length) html += `<h4>Sail to</h4><div class="chips">${chips("go", d.seas)}</div>`;
+		if (d.shores.length) html += `<h4>Go to the shore at</h4><div class="chips">${chips("go", d.shores)}</div>`;
+		html += d.seas.length || d.shores.length ? `<p class="hint">Or click a highlighted place on the map.</p>` : `<p class="hint">No actions or moves left.</p>`;
+	}
+	html += budget;
+	if (inKauwela()) {
+		const cur = draft().waaStance?.[waaId] ?? "";
+		const opts: [string, string][] = [["", `Standing order (${NAVAL_LABEL[standing().navalStance].toLowerCase()})`], ...Object.entries(NAVAL_LABEL)];
+		html += `<details class="ow-more" data-more="stance" ${stanceOpen ? "open" : ""}><summary>If it meets enemy waʻa: ${cur ? NAVAL_LABEL[cur as NavalStance].toLowerCase() : "standing order"}</summary>${select("set-waa-stance", `data-waa="${waaId}"`, opts, cur)}</details>`;
+	}
+	return html;
+}
+
+function mokuBody(id: RegionId): string {
+	const owner = game.owner[id];
+	let html = `<p class="stat">${moku(id).island} · income ${moku(id).income} · ${owner === null ? "unclaimed" : owner === planner ? "yours" : `held by ${esc(game.players[owner].name)}`}</p>`;
+	const foes = unitsInMoku(game, id).filter((u) => u.owner !== planner);
+	if (foes.length) return html + `<p>${tally(foes)} <span class="stat">(${esc(game.players[foes[0].owner].name)})</span></p>`;
+	// orders already given from here
+	const given = draft().land.map((m, i) => ({ m, i })).filter(({ m }) => !m.fromLanding && game.units[m.units[0]]?.location.at === "moku" && (game.units[m.units[0]].location as { moku: RegionId }).moku === id);
+	if (given.length) html += `<h4>Orders from here</h4><ul class="orders">${given.map(({ m, i }) => landOrder(m, i, true)).join("")}</ul>`;
+	const pool = landMovable(id);
+	const after = navalPreview();
+	const waa = Object.values(after.waa).filter((w) => w.owner === planner && (w.position.state === "beached" ? w.position.moku === id : hasBeach(id, w.position.sea)) && waaActionsLeft(w.id) > 0);
+	if (pool.length) {
+		const n = pickedUnits(pool).length;
+		html += transfer(pool, "Staying", "Moving", 99);
+		html += `<h4>${inKauwela() ? "March to" : "Move to"}</h4><div class="chips">${chips("go", landTargets(id), n > 0)}</div>`;
+		if (waa.length) html += `<h4>Board</h4><div class="chips">${waa.map((w) => `<button class="chip" data-act="board" data-waa="${w.id}" ${n ? "" : "disabled"}><i class="ic ic-waa"></i>${esc(w.name)}${w.position.state === "sea" ? " (at sea)" : ""}</button>`).join("")}</div>`;
+		html += `<p class="hint">${n ? "Or click a highlighted moku, or a waʻa, on the map." : "Choose who moves, then where to."}</p>`;
+	} else if (!given.length) html += `<p class="hint">You have no units here to move.</p>`;
+	if (inKauwela() && owner === planner) html += mokuDefencePanel(id);
+	return html;
+}
+
+// Moku that units here could march to
+function landTargets(from: RegionId): RegionId[] {
+	// consolidation can't enter moku occupied by another player
+	return landNeighbours(from).filter((n) => !(inConsolidation() && unitsInMoku(game, n).some((u) => u.owner !== planner)));
 }
 
 function startPath(): { path: RegionId[]; limit: number } | null {
@@ -900,7 +1142,11 @@ function startPath(): { path: RegionId[]; limit: number } | null {
 function finishPath(): void {
 	if (mode.kind !== "path" || mode.path.length === 0) return;
 	draft().land.push({ units: mode.units, path: mode.path, ...(mode.fromLanding ? { fromLanding: mode.from } : {}) });
+	// the window stays open where the order was given, for more
+	const { from, fromLanding, waa } = mode;
 	resetSelection();
+	if (waa) selectedWaa = waa;
+	else if (!fromLanding) selectedMoku = from;
 }
 
 function submitCurrent(): void {
@@ -1670,12 +1916,21 @@ function handleAction(act: string, data: DOMStringMap): void {
 			picks[t] = Math.max(0, Math.min(max, (picks[t] ?? 0) + Number(data.delta)));
 			break;
 		}
-		case "pick-all":
-			for (const [t, n] of Object.entries(JSON.parse(data.counts!))) picks[t as UnitType] = n as number;
+		case "pick-none":
+			picks = {};
 			break;
-		case "land-start":
-			startPath();
+		case "pick-all": {
+			// as many as fit, the strongest first
+			const counts = JSON.parse(data.counts!) as Partial<Record<UnitType, number>>;
+			let room = Number(data.room);
+			picks = {};
+			for (const t of UNIT_ORDER) {
+				const n = Math.min(counts[t] ?? 0, room);
+				if (n) picks[t] = n;
+				room -= n;
+			}
 			break;
+		}
 		case "path-join": {
 			if (mode.kind !== "path") break;
 			const here = mode.path[mode.path.length - 1];
@@ -1725,36 +1980,67 @@ function handleAction(act: string, data: DOMStringMap): void {
 			finishPath();
 			break;
 		case "cancel":
+			if (mode.kind === "path" && mode.waa) selectedWaa = mode.waa;
 			mode = { kind: "idle" };
 			picks = {};
 			break;
-		case "waa": {
-			const op = data.op!;
-			const waaId = selectedWaa!;
-			const w = navalPreview().waa[waaId];
-			if (!w) break;
-			if (op === "launch" && w.position.state === "beached") {
-				// launching asks who to take, if there is anyone there to take
-				if (waaUnitPool(waaId, "launch", w.position.moku).length) {
-					picks = {};
-					mode = { kind: "waaUnits", waa: waaId, op, moku: w.position.moku };
-				} else addWaaAction(waaId, { type: "launch" });
-			} else if (op === "scuttle") addWaaAction(waaId, { type: "scuttle" });
-			else mode = { kind: "waaTarget", waa: waaId, op: op as "move" | "beach" | "embark" | "land" };
+		case "go":
+			onRegionClick(data.id!);
+			return;
+		case "board":
+			onWaaClick(data.waa!);
+			return;
+		case "open-waa":
+			picks = {};
+			mode = { kind: "idle" };
+			onWaaClick(data.waa!);
+			return;
+		case "waa-launch":
+			if (selectedWaa) launchWaa(selectedWaa);
+			break;
+		case "waa-scuttle":
+			if (selectedWaa) addWaaAction(selectedWaa, { type: "scuttle" });
+			break;
+		case "waa-shore": {
+			if (mode.kind !== "waaShore") break;
+			const { waa, moku: at } = mode;
+			picks = {};
+			if (data.op === "beach") {
+				addWaaAction(waa, { type: "beach", moku: at });
+				mode = { kind: "idle" };
+			} else mode = { kind: "waaUnits", waa, op: data.op as "embark" | "land", moku: at };
 			break;
 		}
 		case "units-confirm": {
 			if (mode.kind !== "waaUnits") break;
 			const units = pickedUnits(waaUnitPool(mode.waa, mode.op, mode.moku));
-			if (units.length) addWaaAction(mode.waa, { type: mode.op === "launch" ? "embark" : mode.op, moku: mode.moku, units });
-			if (mode.op === "launch") addWaaAction(mode.waa, { type: "launch" });
+			if (units.length) addWaaAction(mode.waa, { type: mode.op, moku: mode.moku, units });
+			mode = { kind: "idle" };
+			picks = {};
+			windowNote = null;
+			break;
+		}
+		case "ow-undo":
+			if (selectedWaa) undoWaaStep(selectedWaa);
+			picks = {};
+			mode = { kind: "idle" };
+			break;
+		case "ow-done":
+			resetSelection();
+			break;
+		case "ow-cancel":
+			if (windowStart && planner !== null) {
+				const d = draft();
+				d.land = structuredClone(windowStart.land);
+				d.waa = structuredClone(windowStart.waa);
+			}
 			mode = { kind: "idle" };
 			picks = {};
 			break;
-		}
 		case "inland": {
 			const units = data.units!.split(",");
-			mode = { kind: "path", units, from: data.moku!, path: [], limit: inlandLimit(game, units.map((id) => game.units[id]).filter(Boolean)), fromLanding: true };
+			mode = { kind: "path", units, from: data.moku!, path: [], limit: inlandLimit(game, units.map((id) => game.units[id]).filter(Boolean)), fromLanding: true, ...(selectedWaa ? { waa: selectedWaa } : {}) };
+			if (!windowStart) openWindow();
 			selectedMoku = null;
 			selectedWaa = null;
 			break;
@@ -2242,6 +2528,7 @@ function drawBoard(state: GameState, extra: { planned?: Set<string>; movers?: Mo
 			targets: playback ? undefined : targetsForMode(),
 			routes: playback ? undefined : routes(),
 			badges: rankBadges(),
+			mine: canPlan() ? planner : null,
 			onRegionClick,
 			onWaaClick,
 			view,
@@ -2269,6 +2556,8 @@ function draw(): void {
 	// A problem drawing the panel must never freeze the screen silently
 	try {
 		document.getElementById("side")!.innerHTML = sidebar();
+		drawWindow();
+		settleOrders();
 		const modal = signInRequired() ? signInDialog() : onlineModal() || (confirming ? reviewDialog() : newGameOpen ? newGameDialog()
 			: infoDialog === "privacy" ? privacyDialog() : infoDialog === "usage" ? usageDialog() : "");
 		document.getElementById("modal")!.innerHTML = modal;
@@ -2281,23 +2570,20 @@ function draw(): void {
 	}
 }
 
-function counterRows(pool: Unit[]): string {
-	const counts = new Map<UnitType, number>();
-	for (const u of pool) counts.set(u.type, (counts.get(u.type) ?? 0) + 1);
-	if (counts.size === 0) return "";
-	const all = Object.fromEntries(counts);
-	let html = `<div class="picker">`;
-	for (const t of UNIT_ORDER) {
-		if (!counts.has(t)) continue;
-		const max = counts.get(t)!;
-		const n = picks[t] ?? 0;
-		html += `<div class="pick-row"><span>${UNIT_STATS[t].name}</span>
-			<button data-act="pick" data-type="${t}" data-delta="-1" data-max="${max}" ${n === 0 ? "disabled" : ""}>−</button>
-			<span class="n">${n}/${max}</span>
-			<button data-act="pick" data-type="${t}" data-delta="1" data-max="${max}" ${n === max ? "disabled" : ""}>+</button></div>`;
+function drawWindow(): void {
+	const box = document.getElementById("orders")!;
+	const html = ordersWindow();
+	// keep the keyboard's place, and the scroll, as the window is rebuilt
+	const was = document.activeElement instanceof HTMLElement && box.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
+	const scroll = box.querySelector(".ow-body")?.scrollTop ?? 0;
+	box.innerHTML = html;
+	box.classList.toggle("open", html !== "");
+	const body = box.querySelector(".ow-body");
+	if (body) body.scrollTop = scroll;
+	if (was?.act) {
+		const same = [...box.querySelectorAll<HTMLButtonElement>("button[data-act]")].filter((b) => !b.disabled && b.dataset.act === was.act);
+		(same.find((b) => Object.entries(was).every(([k, v]) => b.dataset[k] === v)) ?? same[0])?.focus();
 	}
-	html += `<button class="link" data-act="pick-all" data-counts='${JSON.stringify(all)}'>Select all</button></div>`;
-	return html;
 }
 
 function sidebar(): string {
@@ -2324,7 +2610,7 @@ function sidebar(): string {
 	html += `</ol>`;
 	const out = game.players.filter((p) => p.eliminated);
 	if (out.length) html += `<p class="stat">Out of the game: ${out.map((p) => esc(p.name)).join(", ")}</p>`;
-	if (selectedMoku && mode.kind === "idle" && !playback && handover === null) html += mokuInfo(selectedMoku);
+	if (selectedMoku && mode.kind === "idle" && !playback && handover === null && !(canPlan() && region(selectedMoku).kind === "moku")) html += mokuInfo(selectedMoku);
 	if (online && online.status !== "lobby") html += onlinePanel(online, { watching: onlineKey !== null, site: SITE, error: onlineError, info: onlineInfo, busy: onlineBusy, confirm: onlineConfirm, hasLocal: storedSave() !== null });
 	html += `<p class="seed">${online ? "" : `seed ${seed} · `}<button class="link" data-act="new-game">new game…</button>${!online && cloud?.email() ? ` · <button class="link" data-act="og-list">online games…</button>` : ""}`;
 	if (realGame) html += ` · <button class="link" data-act="save-file">save to file</button>`;
@@ -2422,7 +2708,7 @@ function planningPanel(): string {
 	}
 	if (game.replay) html += `<button class="link" data-act="pb-watch">Watch the last ${replayName()} again</button>`;
 	html += duelReviewPanel();
-	html += modePanel();
+	html += `<p class="hint">Click one of your moku or waʻa on the map to give it orders. Scroll to zoom, drag to pan.</p>`;
 	html += ordersList(true);
 	if (inKauwela()) html += standingPanel();
 	const errors = planErrors();
@@ -2431,71 +2717,10 @@ function planningPanel(): string {
 		html += `<div class="errors"><p>${esc(alertBox)}</p></div>`;
 		alertBox = null;
 	}
-	html += `<button class="primary" data-act="review" ${errors.length || mode.kind !== "idle" ? "disabled" : ""}>Review and submit…</button>`;
+	const any = draft().land.length > 0 || Object.keys(draft().waa).length > 0;
+	html += `<button class="primary ${any ? "" : "quiet"}" data-act="review" ${errors.length || mode.kind !== "idle" ? "disabled" : ""}>${any ? "Review and submit…" : "Submit with no orders…"}</button>`;
 	html += `<p class="hint">Still to submit: ${pend.map((p) => esc(game.players[p].name)).join(", ")}</p></div>`;
 	return html;
-}
-
-function modePanel(): string {
-	if (mode.kind === "path") {
-		const left = mode.limit - mode.path.length;
-		const route = [moku(mode.from).name, ...mode.path.map((m) => moku(m).name)].join(" → ");
-		const what = mode.fromLanding ? `Marching on after landing at ${moku(mode.from).name}` : `Moving ${tally(mode.units.map((id) => game.units[id]))}`;
-		let html = `<div class="mode"><p><b>${what}</b></p><p>${route}</p>
-			<p class="hint">Click a highlighted moku (${left} move${left === 1 ? "" : "s"} left).${mode.fromLanding ? " Marching into enemy-held moku needs attacks to spare: the landing used one if it was opposed." : ""}</p>`;
-		if (mode.fromLanding) return html + `<div class="buttons"><button data-act="path-done" ${mode.path.length ? "" : "disabled"}>Done</button> <button data-act="cancel">Cancel</button></div></div>`;
-		// an aliʻi gathers up units on its way
-		const here = mode.path[mode.path.length - 1];
-		const withAlii = mode.units.some((id) => game.units[id]?.type === "alii");
-		if (withAlii && here && left > 0) {
-			const marching = mode.units;
-			const pool = landMovable(here).filter((u) => !marching.includes(u.id));
-			if (pool.length) html += `<p><b>Gather units in ${moku(here).name}</b> to march on with the aliʻi:</p>${counterRows(pool)}<button data-act="path-join" ${pickedUnits(pool).length ? "" : "disabled"}>Add to the march</button>`;
-		}
-		return html + `<div class="buttons"><button data-act="path-done" ${mode.path.length ? "" : "disabled"}>Done</button> <button data-act="cancel">Cancel</button></div></div>`;
-	}
-	if (mode.kind === "waaTarget") {
-		const what = { move: "a sea zone to sail to", beach: "a moku to beach at", embark: "a moku to take units from", land: "a moku to put units ashore" }[mode.op];
-		return `<div class="mode"><p class="hint">Click ${what} (highlighted).</p><button data-act="cancel">Cancel</button></div>`;
-	}
-	if (mode.kind === "waaUnits") {
-		const pool = waaUnitPool(mode.waa, mode.op, mode.moku);
-		if (mode.op !== "land") {
-			// boarding: at the beach it's part of launching
-			const w = navalPreview().waa[mode.waa];
-			const room = w ? WAA_STATS[w.type].capacity - unitsOnWaa(navalPreview(), mode.waa).length : 0;
-			const n = pickedUnits(pool).length;
-			const over = n > room;
-			const launching = mode.op === "launch";
-			if (launching || pool.length) {
-				return `<div class="mode"><p><b>${launching ? `Launch from ${moku(mode.moku).name}: take anyone aboard?` : `Take aboard from ${moku(mode.moku).name}`}</b></p>${counterRows(pool)}
-					<p class="hint">${over ? `<b>Too many: room for ${room}.</b>` : `${n} of ${room} places filled.`}</p>
-					<button data-act="units-confirm" ${over || (!launching && !n) ? "disabled" : ""}>${launching ? (n ? `Launch with ${n} unit${n > 1 ? "s" : ""}` : "Launch empty") : "Confirm"}</button> <button data-act="cancel">Cancel</button></div>`;
-			}
-		}
-		const verb = mode.op === "embark" ? `Take aboard from ${moku(mode.moku).name}` : `Put ashore at ${moku(mode.moku).name}`;
-		if (pool.length === 0) return `<div class="mode"><p>No units available.</p><button data-act="cancel">Back</button></div>`;
-		return `<div class="mode"><p><b>${verb}</b></p>${counterRows(pool)}
-			<button data-act="units-confirm">Confirm</button> <button data-act="cancel">Cancel</button></div>`;
-	}
-	if (selectedWaa) return waaPanel(selectedWaa);
-	if (selectedMoku && region(selectedMoku).kind === "sea") {
-		const r = region(selectedMoku);
-		return `<p class="hint">${r.name}: ${r.kind === "sea" && r.channel ? "a channel (no naval combat)" : "coastal waters"}. Click one of your waʻa to sail it here.</p>`;
-	}
-	if (selectedMoku) {
-		const pool = landMovable(selectedMoku);
-		if (pool.length === 0) return `<p class="hint">${moku(selectedMoku).name}: none of your units can move from here.</p>${inKauwela() && game.owner[selectedMoku] === planner ? mokuDefencePanel(selectedMoku) : ""}`;
-		const verb = inKauwela() ? "Move by land" : "Consolidate";
-		const ready = pickedUnits(pool).length > 0;
-		const defence = inKauwela() ? mokuDefencePanel(selectedMoku) : "";
-		return `<div class="mode"><p><b>${verb} from ${moku(selectedMoku).name}</b></p>${counterRows(pool)}
-			<button data-act="land-start" ${ready ? "" : "disabled"}>${inKauwela() ? "Choose route…" : "Choose destination…"}</button>
-			${ready ? `<p class="hint">…or click a highlighted neighbouring moku to send them there.</p>` : ""}</div>${defence}`;
-	}
-	return inKauwela()
-		? `<p class="hint">Click one of your moku to move units by land, or one of your waʻa to give it orders. Scroll to zoom, drag to pan.</p>`
-		: `<p class="hint">Click one of your moku to move units from it, or one of your waʻa to give it an action.</p>`;
 }
 
 const INVADED_LABEL: Record<InvadedResponse, string> = { "free-attack": "Free attack as they land (−1 mana if your aliʻi takes it)", hold: "Hold and fight", retreat: "Withdraw before they land (no battle)" };
@@ -2510,11 +2735,12 @@ function mokuDefencePanel(mokuId: RegionId): string {
 	const o = draft().moku?.[mokuId] ?? {};
 	const def = standing().invaded;
 	const opts: [string, string][] = [["", `Standing order (${INVADED_LABEL[def].toLowerCase()})`], ...Object.entries(INVADED_LABEL)];
-	let html = `<div class="mode"><p><b>If enemies land in ${moku(mokuId).name}</b></p>${select("set-moku", `data-moku="${mokuId}" data-field="invaded"`, opts, o.invaded ?? "")}`;
+	const now = o.invaded ? INVADED_LABEL[o.invaded].split(" (")[0].toLowerCase() : "standing order";
+	let html = `<details class="ow-more" data-more="defence" ${defenceOpen ? "open" : ""}><summary>If enemies land here: ${now}</summary>${select("set-moku", `data-moku="${mokuId}" data-field="invaded"`, opts, o.invaded ?? "")}`;
 	const neighbours = landNeighbours(mokuId);
 	const rOpts: [string, string][] = [["", "Best available"], ...neighbours.map((n) => [n, moku(n).name] as [string, string])];
 	if (moku(mokuId).beaches.length) rOpts.push(["sea", "Their waʻa, out to sea"]);
-	html += `<p class="hint">If they withdraw (ahead of a landing, or after honouring a lost single combat), they go to:</p>${select("set-moku", `data-moku="${mokuId}" data-field="retreatTo"`, rOpts, o.retreatTo ?? "")}</div>`;
+	html += `<p class="hint">If they withdraw (ahead of a landing, or after honouring a lost single combat), they go to:</p>${select("set-moku", `data-moku="${mokuId}" data-field="retreatTo"`, rOpts, o.retreatTo ?? "")}</details>`;
 	return html;
 }
 
@@ -2558,44 +2784,6 @@ function standingPanel(): string {
 	return html + `</ol></details>`;
 }
 
-function waaPanel(waaId: WaaId): string {
-	const actual = game.waa[waaId];
-	if (!actual) return "";
-	if (actual.owner !== planner) return `<p class="hint">${esc(actual.name)} belongs to ${esc(game.players[actual.owner].name)}.</p>`;
-	const after = navalPreview();
-	const w = after.waa[waaId];
-	let html = `<div class="mode"><p><b>Waʻa ${esc(actual.name)}</b> (${WAA_STATS[actual.type].name})</p>`;
-	if (!w) return html + `<p>Scuttled.</p></div>`;
-	const where = w.position.state === "beached" ? `beached at ${moku(w.position.moku).name}` : `at sea in ${region(w.position.sea).name}`;
-	const cargo = unitsOnWaa(after, waaId);
-	html += `<p>Ends ${where}. Aboard: ${cargo.length ? tally(cargo) : "none"} (${cargo.length}/${WAA_STATS[w.type].capacity}).</p>`;
-	const moves = waaMovesPlanned(waaId);
-	const fleet = inKauwela() ? new Set(preview({ waa: draft().waa, land: [] }).fleet ?? []) : new Set<WaaId>();
-	const range = inKauwela() ? waaRange(after, w, fleet) : 0;
-	const acts = waaActionsPlanned(waaId);
-	const limit = inKauwela() ? waaActionLimit(after, w, fleet) : 1;
-	const full = acts >= limit;
-	html += inKauwela() ? `<p>Actions: ${acts} of ${limit} · Sea moves: ${moves} of ${range}</p>` : `<p>Makahiki: one action, no sailing (${acts} of 1 used)</p>`;
-	html += `<p class="hint">${full ? "No actions left; it can still sail if it has moves." : "Add the next step:"}</p><div class="buttons">`;
-	const b = (op: string, label: string, enabled = true) => `<button data-act="waa" data-op="${op}" ${enabled ? "" : "disabled"}>${label}</button>`;
-	if (w.position.state === "beached") {
-		html += b("launch", "Launch…", !full); // asks who to take aboard
-		if (!cargo.length) html += b("scuttle", "Scuttle", !full);
-	} else {
-		if (inKauwela()) html += b("move", "Sail…", moves < range);
-		html += b("beach", "Beach…", !full);
-		html += b("embark", "Take units aboard…", !full);
-		if (cargo.length) html += b("land", "Put units ashore…", !full);
-	}
-	html += `</div>`;
-	if (inKauwela()) {
-		const cur = draft().waaStance?.[waaId] ?? "";
-		const opts: [string, string][] = [["", `Standing order (${NAVAL_LABEL[standing().navalStance].toLowerCase()})`], ...Object.entries(NAVAL_LABEL)];
-		html += `<p class="label">If it meets enemy waʻa:</p>${select("set-waa-stance", `data-waa="${waaId}"`, opts, cur)}`;
-	}
-	return html + `</div>`;
-}
-
 // An empty waʻa beaches only if no enemy units are there when its turn comes. Within a step
 // waʻa act before land moves, so a march has to clear the shore by the end of the step before.
 function emptyBeachNote(waaId: string, actions: WaaAction[], i: number): string {
@@ -2605,49 +2793,81 @@ function emptyBeachNote(waaId: string, actions: WaaAction[], i: number): string 
 		: "Enemy-held now: an empty waʻa will beach here only if the shore is clear when it arrives.";
 }
 
+const removeButton = (editable: boolean) => (act: string, extra: string, title: string) => (editable ? ` <button class="x" data-act="${act}" ${extra} title="${title}">✕</button>` : "");
+
+// New orders light up and fade in the lists. Each draw rebuilds the lists, so when an order
+// was first seen is remembered, and the fade picks up where it had got to.
+const FADE_MS = 2600;
+let orderSeen = new Map<string, number>();
+let orderNow = new Set<string>(); // orders listed in this draw
+let orderContext = "";
+
+function fresh(key: string): string {
+	orderNow.add(key);
+	const first = orderSeen.get(key);
+	if (first === undefined) orderSeen.set(key, performance.now());
+	const age = first === undefined ? 0 : performance.now() - first;
+	return age < FADE_MS ? ` class="fresh" style="animation-delay:-${Math.round(age)}ms"` : "";
+}
+
+// Whatever was already there when a player or a turn comes up isn't new
+function settleOrders(): void {
+	const context = [planner, game.round, game.phase.name, inHiring(), online?.id ?? seed, playback !== null, handover, confirming].join();
+	if (context !== orderContext) for (const k of orderNow) orderSeen.set(k, -FADE_MS);
+	for (const k of [...orderSeen.keys()]) if (!orderNow.has(k)) orderSeen.delete(k);
+	orderNow = new Set();
+	if (context === orderContext) return;
+	orderContext = context;
+	for (const e of document.querySelectorAll<HTMLElement>(".fresh")) e.classList.remove("fresh");
+}
+
+function landOrder(m: LandMove, i: number, editable: boolean): string {
+	const est = inKauwela() ? m.path.map((t) => estimateText(m.units.map((id) => game.units[id]).filter(Boolean), t, false)).join("") : "";
+	return `<li data-route="land:${i}"${fresh(`l:${m.units.join()}:${m.path.join()}`)}>${describeLandMove(m)}${removeButton(editable)("rm-land", `data-i="${i}"`, "Remove")}${est}</li>`;
+}
+
+function voyageSteps(waaId: WaaId, actions: WaaAction[], editable: boolean): string {
+	const x = removeButton(editable);
+	return actions.map((a, i) => {
+		let est = "";
+		// boarding at the beach is part of launching, so the two show as one line
+		if (a.type === "embark" && actions.slice(i).find((x) => x.type !== "embark")?.type === "launch") return "";
+		if (a.type === "launch") {
+			let first = i;
+			while (first > 0 && actions[first - 1].type === "embark") first--;
+			const units = actions.slice(first, i).flatMap((x) => (x.type === "embark" ? x.units : []));
+			if (units.length) return `<li${fresh(`w:${waaId}:${i}:${units.join()}`)}>Launch with ${tally(units.map((id) => game.units[id]))}${x("rm-waa-action", `data-waa="${waaId}" data-i="${first}"`, "Remove this and later steps")}</li>`;
+		}
+		if (inKauwela() && a.type === "land") {
+			est = estimateText(a.units.map((id) => game.units[id]).filter(Boolean), a.moku, true);
+			if (editable) est += inlandButton(a.units, a.moku);
+		}
+		if (inKauwela() && a.type === "beach" && unitsInMoku(game, a.moku).some((u) => u.owner !== planner)) {
+			// beaching on an enemy-held shore lands everyone aboard at that point in the plan
+			const before = preview({ waa: { [waaId]: actions.slice(0, i) }, land: [] }).state;
+			const aboard = unitsOnWaa(before, waaId);
+			est = aboard.length
+				? `<div class="hint">Enemy-held: everyone aboard lands and fights.</div>` + estimateText(aboard, a.moku, true) + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "")
+				: `<div class="estimate bad">${emptyBeachNote(waaId, actions, i)}</div>`;
+		}
+		else if (a.type === "beach") {
+			// a friendly or empty shore: everyone aboard comes ashore as it beaches
+			const before = preview({ waa: { [waaId]: actions.slice(0, i) }, land: [] }).state;
+			const aboard = unitsOnWaa(before, waaId);
+			if (aboard.length) est = `<div class="hint">Everyone aboard comes ashore${game.owner[a.moku] === planner ? "" : ` and takes ${moku(a.moku).name}`}.</div>` + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "");
+		}
+		if (a.type === "embark" && i === actions.length - 1 && preview({ waa: { [waaId]: actions }, land: [] }).state.waa[waaId]?.position.state === "beached") {
+			est = `<div class="estimate bad">This waʻa doesn't launch, so these units will stay ashore.</div>`;
+		}
+		return `<li${fresh(`w:${waaId}:${i}:${JSON.stringify(a)}`)}>${describeAction(a)}${x("rm-waa-action", `data-waa="${waaId}" data-i="${i}"`, "Remove this and later steps")}${est}</li>`;
+	}).join("");
+}
+
 function ordersList(editable: boolean): string {
-	const items: string[] = [];
-	const x = (act: string, extra: string, title: string) => (editable ? ` <button class="x" data-act="${act}" ${extra} title="${title}">✕</button>` : "");
-	draft().land.forEach((m, i) => {
-		const est = inKauwela() ? m.path.map((t) => estimateText(m.units.map((id) => game.units[id]).filter(Boolean), t, false)).join("") : "";
-		items.push(`<li>${describeLandMove(m)}${x("rm-land", `data-i="${i}"`, "Remove")}${est}</li>`);
-	});
+	const items = draft().land.map((m, i) => landOrder(m, i, editable));
 	for (const [waaId, actions] of Object.entries(draft().waa)) {
-		const w = game.waa[waaId];
-		const steps = actions.map((a, i) => {
-			let est = "";
-			// boarding at the beach is part of launching, so the two show as one line
-			if (a.type === "embark" && actions.slice(i).find((x) => x.type !== "embark")?.type === "launch") return "";
-			if (a.type === "launch") {
-				let first = i;
-				while (first > 0 && actions[first - 1].type === "embark") first--;
-				const units = actions.slice(first, i).flatMap((x) => (x.type === "embark" ? x.units : []));
-				if (units.length) return `<li>Launch with ${tally(units.map((id) => game.units[id]))}${x("rm-waa-action", `data-waa="${waaId}" data-i="${first}"`, "Remove this and later steps")}</li>`;
-			}
-			if (inKauwela() && a.type === "land") {
-				est = estimateText(a.units.map((id) => game.units[id]).filter(Boolean), a.moku, true);
-				if (editable) est += inlandButton(a.units, a.moku);
-			}
-			if (inKauwela() && a.type === "beach" && unitsInMoku(game, a.moku).some((u) => u.owner !== planner)) {
-				// beaching on an enemy-held shore lands everyone aboard at that point in the plan
-				const before = preview({ waa: { [waaId]: actions.slice(0, i) }, land: [] }).state;
-				const aboard = unitsOnWaa(before, waaId);
-				est = aboard.length
-					? `<div class="hint">Enemy-held: everyone aboard lands and fights.</div>` + estimateText(aboard, a.moku, true) + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "")
-					: `<div class="estimate bad">${emptyBeachNote(waaId, actions, i)}</div>`;
-			}
-			else if (a.type === "beach") {
-				// a friendly or empty shore: everyone aboard comes ashore as it beaches
-				const before = preview({ waa: { [waaId]: actions.slice(0, i) }, land: [] }).state;
-				const aboard = unitsOnWaa(before, waaId);
-				if (aboard.length) est = `<div class="hint">Everyone aboard comes ashore${game.owner[a.moku] === planner ? "" : ` and takes ${moku(a.moku).name}`}.</div>` + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "");
-			}
-			if (a.type === "embark" && i === actions.length - 1 && preview({ waa: { [waaId]: actions }, land: [] }).state.waa[waaId]?.position.state === "beached") {
-				est = `<div class="estimate bad">This waʻa doesn't launch, so these units will stay ashore.</div>`;
-			}
-			return `<li>${describeAction(a)}${x("rm-waa-action", `data-waa="${waaId}" data-i="${i}"`, "Remove this and later steps")}${est}</li>`;
-		}).join("");
-		items.push(`<li>Waʻa ${esc(w?.name ?? waaId)}<ol class="steps">${steps}</ol></li>`);
+		const name = `Waʻa ${esc(game.waa[waaId]?.name ?? waaId)}`;
+		items.push(`<li data-route="waa:${waaId}">${editable ? `<button class="link order-name" data-act="open-waa" data-waa="${waaId}" title="Open its orders">${name}</button>` : name}<ol class="steps">${voyageSteps(waaId, actions, editable)}</ol></li>`);
 	}
 	if (!items.length) return `<h3>Orders</h3><p class="hint">No orders. Units without orders stay put.</p>`;
 	return `<h3>Orders</h3><ul class="orders">${items.join("")}</ul>`;
@@ -3082,17 +3302,35 @@ function onClick(e: Event): void {
 	if (!b || (b as HTMLButtonElement).disabled) return;
 	handleAction(b.dataset.act!, b.dataset);
 }
-document.getElementById("side")!.addEventListener("click", onClick);
-// remember whether the standing orders section is open across redraws
-document.getElementById("side")!.addEventListener("toggle", (e) => {
-	const el = e.target as HTMLElement;
-	if (el.classList?.contains("standing")) standingOpen = (el as HTMLDetailsElement).open;
-}, true);
-document.getElementById("side")!.addEventListener("change", (e) => {
-	const el = e.target as HTMLSelectElement;
-	if (!el.dataset.change) return;
-	handleAction(el.dataset.change, { ...el.dataset, value: el.value });
-});
+// small unit pictures for buttons
+const iconStyles = document.createElement("style");
+iconStyles.textContent = [...UNIT_ORDER, "waa"].map((n) => `.ic-${n} { --i: url("${iconUrl(n)}"); }`).join("\n");
+document.head.append(iconStyles);
+
+for (const id of ["side", "orders"]) {
+	const box = document.getElementById(id)!;
+	box.addEventListener("click", onClick);
+	// remember which folded sections are open across redraws
+	box.addEventListener("toggle", (e) => {
+		const el = e.target as HTMLDetailsElement;
+		if (el.classList?.contains("standing")) standingOpen = el.open;
+		if (el.dataset?.more === "defence") defenceOpen = el.open;
+		if (el.dataset?.more === "stance") stanceOpen = el.open;
+	}, true);
+	box.addEventListener("change", (e) => {
+		const el = e.target as HTMLSelectElement;
+		if (!el.dataset.change) return;
+		handleAction(el.dataset.change, { ...el.dataset, value: el.value });
+	});
+	// pointing at an order picks out its route on the map
+	const point = (key: string | null) => {
+		const svg = document.querySelector("#board svg");
+		svg?.classList.toggle("pointing", key !== null);
+		svg?.querySelectorAll<SVGElement>("[data-route]").forEach((p) => p.classList.toggle("hot", p.dataset.route === key));
+	};
+	box.addEventListener("mouseover", (e) => point((e.target as HTMLElement).closest<HTMLElement>("[data-route]")?.dataset.route ?? null));
+	box.addEventListener("mouseleave", () => point(null));
+}
 document.getElementById("modal")!.addEventListener("click", onClick);
 document.getElementById("modal")!.addEventListener("input", (e) => {
 	const el = e.target as HTMLInputElement;
@@ -3115,6 +3353,8 @@ document.addEventListener("keydown", (e) => {
 		if (confirming) confirming = false;
 		else if (newGameOpen && quickStartDone()) newGameOpen = false;
 		else if (infoDialog) infoDialog = null;
+		else if (canPlan() && mode.kind === "idle") resetSelection(); // close the orders window; orders are kept
+		if (mode.kind === "path" && mode.waa) selectedWaa = mode.waa;
 		mode = { kind: "idle" };
 		picks = {};
 		draw();

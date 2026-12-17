@@ -35,11 +35,11 @@ const UNIT_ICON: Record<UnitType, string> = {
 
 const ICON_W = 9;
 const ICON_H = 15;
-const WAA_W = 20;
-const WAA_H = 10;
+const WAA_W = 28;
+const WAA_H = 14;
 // the double-hulled waʻa peleleu is drawn a little bigger
-const PELELEU_W = 22;
-const PELELEU_H = 12.5;
+const PELELEU_W = 31;
+const PELELEU_H = 17.5;
 const TRAINING_W = 12;
 const TRAINING_H = 9;
 
@@ -48,6 +48,7 @@ export function waaIcon(type: WaaType): string {
 }
 
 export interface Route {
+	key?: string; // which order it belongs to, so the list can point to it
 	points: [number, number][];
 	colour: string;
 	dashed?: boolean;
@@ -71,6 +72,7 @@ export interface BoardViewOptions {
 	onWaaClick?: (id: WaaId) => void;
 	selected?: RegionId | null;
 	selectedWaa?: WaaId | null;
+	mine?: number | null; // the player giving orders: their waʻa are outlined as things to click
 	targets?: Set<RegionId>; // regions to highlight as valid choices
 	routes?: Route[]; // planned moves to draw as arrows
 	planned?: Set<string>; // ids of units and waʻa drawn at a planned (not yet real) position
@@ -99,7 +101,12 @@ export function labelPoint(id: RegionId): [number, number] {
 
 export function beachPoint(mokuId: RegionId, seaId: RegionId): [number, number] {
 	const b = mokuRegion(mokuId).beaches.find((x) => x.sea === seaId);
-	return b ? b.point : labelPoint(mokuId);
+	if (!b) return labelPoint(mokuId);
+	// drawn a little out to sea, clear of the units ashore
+	const [lx, ly] = labelPoint(mokuId);
+	const [x, y] = b.point;
+	const d = Math.hypot(x - lx, y - ly) || 1;
+	return [x + ((x - lx) / d) * 8, y + ((y - ly) / d) * 8];
 }
 
 // Where a waʻa is drawn: on its beach, or in a row under its sea zone's label
@@ -320,6 +327,9 @@ function waaLayer(state: GameState, players: Map<number, Player>, opts: BoardVie
 		if (opts.planned?.has(w.id)) g.classList.add("planned");
 		if (opts.onWaaClick) {
 			g.classList.add("clickable");
+			if (opts.mine === w.owner) g.classList.add("mine");
+			// a bigger area to click than the picture
+			g.prepend(el("rect", { x: x - iw / 2 - 5, y: y - ih / 2 - 5, width: iw + 10, height: ih + 10, class: "hit" }));
 			g.addEventListener("click", (e) => {
 				e.stopPropagation();
 				opts.onWaaClick!(w.id);
@@ -342,8 +352,11 @@ function routeLayer(routes: Route[]): SVGGElement {
 	for (const r of routes) {
 		if (r.points.length < 2) continue;
 		const d = r.points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
-		layer.appendChild(el("path", { d, class: "route-shadow" }));
+		const shadow = el("path", { d, class: "route-shadow" });
+		if (r.key) shadow.dataset.route = r.key;
+		layer.appendChild(shadow);
 		const path = el("path", { d, class: "route", stroke: r.colour, "marker-end": `url(#arrow-${r.colour.replace("#", "")})` });
+		if (r.key) path.dataset.route = r.key;
 		if (r.dashed) path.setAttribute("stroke-dasharray", "4 3");
 		layer.appendChild(path);
 	}
