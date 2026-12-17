@@ -136,7 +136,7 @@ let playback: {
 	timer: number | null;
 	token: number; // bumped to cancel an animation in progress
 	battle: BattleBox | null; // the battle being shown
-	zoomed: boolean; // zoomed in on a battle
+	busy: boolean; // a move is being shown (gliding, sliding or fighting)
 	during: GameState | null; // the board shown while battles play (before their outcome)
 } | null = null;
 let showBattles = true; // play battles out in the battle box
@@ -2122,13 +2122,15 @@ function handleAction(act: string, data: DOMStringMap): void {
 					// a battle is showing: pause or resume it; the replay carries on after it
 					if (playback.playing) playback.battle.play();
 					else playback.battle.pause();
-				} else if (playback.playing) {
+				} else if (playback.playing && !playback.busy) {
 					if (playback.i >= playback.frames.length - 1) {
 						cancelReplayWork();
 						playback.i = 0;
+						snapView();
 					}
 					scheduleNext(true);
-				} else clearTimer();
+				} else if (!playback.playing) clearTimer();
+				// (resumed part-way through a move: that move carries on to the next by itself)
 			}
 			break;
 		case "pb-prev":
@@ -2136,6 +2138,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 				cancelReplayWork();
 				playback.playing = false;
 				playback.i = Math.max(0, playback.i - 1);
+				snapView();
 			}
 			break;
 		case "pb-next":
@@ -2251,10 +2254,15 @@ function cancelReplayWork(): void {
 	pb.battle?.close();
 	pb.battle = null;
 	pb.during = null;
-	if (pb.zoomed) {
-		Object.assign(view, fullView());
-		pb.zoomed = false;
-	}
+	pb.busy = false;
+	glide++; // stops a glide where it is
+}
+
+// Put the view straight onto what the current frame shows, without gliding
+function snapView(): void {
+	if (!playback) return;
+	const { frames, i } = playback;
+	Object.assign(view, i > 0 ? moveView(frameState(frames[i - 1]), frameState(frames[i]), frames[i]) : fullView());
 }
 
 function startPlayback(): void {
@@ -2262,7 +2270,7 @@ function startPlayback(): void {
 	if (!all?.length) return;
 	cancelReplayWork();
 	Object.assign(view, fullView()); // watch the whole board
-	playback = { all, frames: framesFor(all, replayMode), i: 0, moveI: 0, playing: true, speed: playback?.speed ?? "normal", timer: null, token: 0, battle: null, zoomed: false, during: null };
+	playback = { all, frames: framesFor(all, replayMode), i: 0, moveI: 0, playing: true, speed: playback?.speed ?? "normal", timer: null, token: 0, battle: null, busy: false, during: null };
 	draw();
 	scheduleNext(false);
 }
@@ -2325,6 +2333,7 @@ function setReplayMode(mode: ReplayMode): void {
 			pb.i = i;
 		}
 	}
+	snapView();
 	if (pb.playing) scheduleNext(false);
 }
 
@@ -2336,6 +2345,7 @@ function holdFor(f: ReplayFrame, speed: Speed): number {
 
 function endPlayback(): void {
 	cancelReplayWork();
+	if (playback) Object.assign(view, fullView());
 	playback = null;
 	if (rewatching !== null && pending().includes(rewatching)) {
 		// back to the player who stopped to watch it again, with no hand-over
@@ -2355,6 +2365,7 @@ function scheduleNext(immediate: boolean): void {
 		if (pb.i >= pb.frames.length - 1) {
 			pb.playing = false;
 			draw();
+			void animateView(fullView(), SPEEDS[pb.speed].move); // finish on the whole board
 			return;
 		}
 		void advance();
@@ -2363,8 +2374,9 @@ function scheduleNext(immediate: boolean): void {
 
 const wait = (ms: number) => new Promise<void>((res) => window.setTimeout(res, ms));
 
-// Move to the next frame. If it holds battles (and battles are shown): zoom in on them,
-// slide the pieces, play each battle in the battle box, then zoom back out.
+// Move to the next frame: glide the map to where it happens, slide the pieces, then play
+// each battle (if battles are shown) in the battle box. The map stays there until the next
+// move, and glides straight on to that one.
 async function advance(): Promise<void> {
 	if (!playback || playback.i >= playback.frames.length - 1) return;
 	const pb = playback;
@@ -2376,11 +2388,13 @@ async function advance(): Promise<void> {
 	const frame = pb.frames[pb.i];
 	const fights = showBattles ? frame.fights ?? [] : [];
 	const ms = SPEEDS[pb.speed].move;
+	pb.busy = true;
 	document.getElementById("side")!.innerHTML = sidebar();
 
-	if (fights.length) {
-		pb.zoomed = true;
-		await animateView(battleView(fights.map((f) => f.where)), ms);
+	const target = fights.length ? battleView(fights.map((f) => f.where)) : moveView(prev, frameState(frame), frame);
+	if (fights.length || !alreadyInView(target)) {
+		drawBoard(prev);
+		await animateView(target, ms * 0.8);
 		if (stale()) return;
 	}
 	// While battles play, the board shows the fighters still standing and the moku still held
@@ -2409,10 +2423,8 @@ async function advance(): Promise<void> {
 	if (fights.length) {
 		pb.during = null;
 		draw(); // the board and log as they stand after the battles
-		await animateView(fullView(), ms);
-		if (stale()) return;
-		pb.zoomed = false;
 	}
+	pb.busy = false;
 	if (pb.playing) scheduleNext(false);
 }
 
@@ -2449,21 +2461,77 @@ function battleView(where: RegionId[]): ViewBox {
 		w = (h * W) / H;
 	}
 	const open = Math.max(0.35, (W - BATTLE_BOX_W - 32) / W); // share of the width left of the box
-	return { x: (x0 + x1) / 2 - (w * open) / 2, y: (y0 + y1) / 2 - h / 2, w, h };
+	const y = Math.max(full.y, Math.min(full.y + full.h - h, (y0 + y1) / 2 - h / 2)); // not past the map's top or bottom
+	return { x: (x0 + x1) / 2 - (w * open) / 2, y: h < full.h ? y : (y0 + y1) / 2 - h / 2, w, h };
 }
 
-// Glide the map's view to a target
+// A view of everything that changes in a frame: pieces that move (both ends of the move),
+// appear or are lost, moku that change hands, and fighting
+function moveView(prev: GameState, cur: GameState, frame: ReplayFrame): ViewBox {
+	const pts: [number, number][] = [];
+	for (const m of transition(prev, cur).movers) pts.push(m.from, m.to);
+	const changed = (s: GameState, other: GameState) => {
+		for (const u of Object.values(s.units)) {
+			const at = other.units[u.id] ? null : unitPoint(s, u);
+			if (at) pts.push(at);
+		}
+		for (const w of Object.values(s.waa)) if (!other.waa[w.id]) pts.push(waaPoint(s, w));
+	};
+	changed(prev, cur);
+	changed(cur, prev);
+	for (const w of Object.values(cur.waa)) if (prev.waa[w.id] && prev.waa[w.id].owner !== w.owner) pts.push(waaPoint(cur, w));
+	for (const m of MOKU) if (prev.owner[m.id] !== cur.owner[m.id]) pts.push(labelPoint(m.id));
+	for (const id of frame.battles ?? []) pts.push(labelPoint(id));
+	const full = fullView();
+	if (!pts.length) return full; // nothing to look at in particular
+	const xs = pts.map((p) => p[0]);
+	const ys = pts.map((p) => p[1]);
+	const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+	const boardEl = document.getElementById("board")!;
+	const shape = (boardEl.clientHeight || 700) / (boardEl.clientWidth || 1000);
+	// room around the action, and never closer than a third of the map
+	const w = Math.max((x1 - x0) * 1.8, ((y1 - y0) * 1.8) / shape, full.w / 3);
+	const h = w * shape;
+	if (w >= full.w * 0.9 || h >= full.h) return full;
+	// centred on the action, without showing what lies beyond the edge of the map
+	const within = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+	return { x: within((x0 + x1) / 2 - w / 2, full.x, full.x + full.w - w), y: within((y0 + y1) / 2 - h / 2, full.y, full.y + full.h - h), w, h };
+}
+
+// No need to move the map if it's at much the same zoom and the action is near the middle
+function alreadyInView(target: ViewBox): boolean {
+	const size = view.w / target.w;
+	const dx = Math.abs(view.x + view.w / 2 - target.x - target.w / 2);
+	const dy = Math.abs(view.y + view.h / 2 - target.y - target.h / 2);
+	return size > 0.95 && size < 1.3 && dx < target.w * 0.15 && dy < target.h * 0.15;
+}
+
+// Glide the map's view to a target. A later glide, or anything that stops the replay's
+// current move, takes over from this one.
+let glide = 0;
 function animateView(target: ViewBox, ms: number): Promise<void> {
+	const me = ++glide;
 	const from = { ...view };
+	const centre = (v: ViewBox): [number, number] => [v.x + v.w / 2, v.y + v.h / 2];
+	const [ax, ay] = centre(from);
+	const [bx, by] = centre(target);
+	// between places far apart, pull back on the way so the board can be followed
+	const widest = Math.max(from.w, target.w);
+	const back = Math.min(Math.max(0, Math.hypot(bx - ax, by - ay) - widest * 0.5) * 0.8, Math.max(0, fullView().w - widest));
 	const start = performance.now();
 	return new Promise((res) => {
 		const tick = (now: number) => {
-			const t = Math.min(1, (now - start) / ms);
+			if (me !== glide) return res();
+			const t = Math.max(0, Math.min(1, (now - start) / ms));
 			const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // ease in-out
-			view.x = from.x + (target.x - from.x) * e;
-			view.y = from.y + (target.y - from.y) * e;
-			view.w = from.w + (target.w - from.w) * e;
-			view.h = from.h + (target.h - from.h) * e;
+			const w = from.w + (target.w - from.w) * e + back * Math.sin(Math.PI * e);
+			const ratio = from.h / from.w + (target.h / target.w - from.h / from.w) * e;
+			const h = w * ratio;
+			view.x = ax + (bx - ax) * e - w / 2;
+			view.y = ay + (by - ay) * e - h / 2;
+			view.w = w;
+			view.h = h;
+			if (t === 1) Object.assign(view, target);
 			document.querySelector("#board svg")?.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
 			if (t < 1) requestAnimationFrame(tick);
 			else res();
@@ -2630,7 +2698,7 @@ function playbackPanel(): string {
 	const title = game.replay?.title ?? "Results";
 	let html = `<div class="panel playback"><h2>${esc(title)}</h2>`;
 	html += `<div class="pb-mode">${(["moves", "steps"] as ReplayMode[]).map((m) => `<button class="mode ${replayMode === m ? "on" : ""}" data-act="pb-mode" data-mode="${m}">${m === "moves" ? "One move at a time" : "Whole steps"}</button>`).join("")}</div>`;
-	html += `<label class="pb-battles"><input type="checkbox" data-act="pb-battles" ${showBattles ? "checked" : ""}> Play out battles (zoom in, dice by dice)</label>`;
+	html += `<label class="pb-battles"><input type="checkbox" data-act="pb-battles" ${showBattles ? "checked" : ""}> Play out battles, dice by dice</label>`;
 	html += `<p class="step-no">${esc(stepHeading(pb, f))}</p>`;
 	if (f.player !== undefined) {
 		const p = game.players[f.player];
