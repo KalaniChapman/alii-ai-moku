@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 20 December 2026 (rev. 35)
+Last updated: 20 December 2026 (rev. 36)
 
 ## Goal
 
@@ -150,7 +150,10 @@ You will need to create these accounts; I can do the rest.
    - Publishing steps: run `supabase/002_online_games.sql`; add the GitHub secret `SUPABASE_ACCESS_TOKEN`; add the Supabase function secrets `GMAIL_USER` and `GMAIL_APP_PASSWORD`; push; run `supabase/003_reminders.sql`.
 9. **Computer players**
    - The simple bot — *done (16 Dec)*: holds its ground under the player's own standing orders, brings spare units up to its borders in consolidation, hires pololū and koa and places them where it's most exposed. Never attacks or expands. With only computers left to move, a game rests.
-   - Next: a land bot using the attack odds, then one that uses the sea; and the single-player demo.
+   - The attacking bot — *done (20 Dec)*: plays to win, by land and sea, in seats set to "The computer" (`src/engine/strategist.ts`). It sees only the board; weighs every march, attack and landing by the battle odds, what it would win and what it would leave exposed; gathers forces, ships troops between islands, hires, and sets its standing orders. Deterministic and quick (about 10 ms a turn). `tools/bot_league.ts` plays versions against each other.
+   - The cautious bot still stands in for people who have gone quiet or handed over their seat.
+   - Playing against the computer — *done (20 Dec)*: "Play against the computer" on the opening screen, and computer seats in any game on one computer. If no people are left, the computers can be watched a round at a time.
+   - Possible next steps: an aliʻi that goes to sea with its fleet, several forces timed against one moku, and difficulty levels.
 10. **Polish**
    - Opening screen and illustrated rules — *built 20 Dec*
    - Orders window, new-order highlight, order-to-route highlight, bigger waʻa — *built 17 Dec*

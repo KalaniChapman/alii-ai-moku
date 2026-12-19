@@ -3,6 +3,7 @@
 // rules and sends each one only what they may see (see "online games" below).
 
 import { hasBeach, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
+import { submitForBot } from "./engine/online";
 import {
 	aliiMoveCount, emptyOrders, inlandLimit, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
 	waaActionLimit, withdrawKauwela,
@@ -154,11 +155,15 @@ function startGame(settings: NewGameSettings): GameState {
 	return s;
 }
 
+// In a game on this computer: the players the computer plays
+const isBot = (p: PlayerId) => !online && !!game.options?.computers?.includes(p);
+const people = () => game.players.filter((p) => !p.eliminated && !isBot(p.id));
+
 const inDraft = () => game.phase.name === "draft";
 const inSetup = () => game.phase.name === "setup";
 // On one screen, keep each player's orders from the others: a hand-over screen between
 // players, and another player's tab only behind it
-const privacyOn = () => !!game.options?.hotseatPrivacy && game.phase.name !== "over";
+const privacyOn = () => !!game.options?.hotseatPrivacy && game.phase.name !== "over" && people().length > 1;
 
 // Hand the computer to the next player still to submit
 function nextPlanner(): void {
@@ -170,8 +175,36 @@ function nextPlanner(): void {
 		handover = null;
 		return;
 	}
-	planner = pending()[0] ?? null;
+	computersPlay();
+	planner = pending().find((p) => !isBot(p)) ?? null;
 	handover = privacyOn() ? planner : null;
+}
+
+// The computer players give their orders as soon as a turn begins, unseen, so everyone else
+// is only waiting on people. If that settles the turn (the people had nothing to do), what
+// happened is kept to be watched. With no people left in the game it waits to be told to
+// play on, a round at a time.
+function computersPlay(on = false): void {
+	for (let guard = 0; guard < 100 && !online; guard++) {
+		const pid = pending().find(isBot);
+		if (pid === undefined || (!people().length && !on)) return;
+		const before = phaseKey(game);
+		const replay = game.replay;
+		game = submitForBot(game, pid, { state: (seed * 31 + game.round * 977 + pid * 131 + before.length) >>> 0 }, true);
+		if (phaseKey(game) === before) continue;
+		forgetDrafts(before);
+		if (game.replay && game.replay !== replay && !/^(draft|setup)$/.test(before)) replayQueue.push(game.replay);
+		if (!people().length && before === "makahiki-hiring") return;
+	}
+}
+
+// Orders being worked on are done with once their turn has been played out
+function forgetDrafts(turn: string): void {
+	if (turn === "draft") dDrafts = {};
+	if (turn === "setup") sDrafts = {};
+	if (turn === "kauwela") kDrafts = {};
+	if (turn === "makahiki-consolidation") cDrafts = {};
+	if (turn === "makahiki-hiring") hDrafts = {};
 }
 // The online game being shown, if any (see "online games")
 let online: GameView | null = null;
@@ -1179,18 +1212,13 @@ function submitCurrent(): void {
 	resetSelection();
 	if (before === "draft" || before === "setup") {
 		// the moku are dealt, or the starting units are on the board: on to the next player or step
-		if (phaseKey(game) !== before) {
-			if (before === "draft") dDrafts = {};
-			if (before === "setup") sDrafts = {};
-		}
+		if (phaseKey(game) !== before) forgetDrafts(before);
 		nextPlanner();
 		return;
 	}
 	if (phaseKey(game) !== before) {
 		// everyone is in: watch what happened, then go on to the next step
-		if (before === "kauwela") kDrafts = {};
-		if (before === "makahiki-consolidation") cDrafts = {};
-		if (before === "makahiki-hiring") hDrafts = {};
+		forgetDrafts(before);
 		planner = null;
 		handover = null;
 		startPlayback();
@@ -1789,10 +1817,14 @@ function placeRest(): void {
 function handleAction(act: string, data: DOMStringMap): void {
 	switch (act) {
 		case "tab":
-			if (online && !online.mine.includes(Number(data.pid))) break;
+			if (online ? !online.mine.includes(Number(data.pid)) : isBot(Number(data.pid))) break;
 			if (privacyOn() && Number(data.pid) !== planner) handover = Number(data.pid);
 			planner = Number(data.pid);
 			resetSelection();
+			break;
+		case "bots-on":
+			computersPlay(true);
+			if (nextReplay()) return;
 			break;
 		case "handover-ok":
 			handover = null;
@@ -1931,6 +1963,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			}
 			dropOnline();
 			endPlayback();
+			replayQueue = [];
 			game = startGame(settings);
 			kDrafts = {};
 			cDrafts = {};
@@ -2223,6 +2256,13 @@ function handleAction(act: string, data: DOMStringMap): void {
 			break;
 		case "ng-kind":
 			readNewGameForm();
+			nameComputers();
+			break;
+		case "menu-solo":
+			// the quickest way in: one person against three computer players
+			ngForm = { ...ngForm, online: false, count: 4, error: "", placement: "random", kinds: ngForm.kinds.map((_, i) => (i ? "computer" : "me")) };
+			nameComputers();
+			newGameOpen = true;
 			break;
 		case "og-create":
 			void createOnline();
@@ -2703,7 +2743,8 @@ function mainMenu(): string {
 	else {
 		const going = online ? esc(online.title || "Your online game") : realGame ? esc(describeSave({ ...saveData(), savedAt: "" })) : "";
 		if (going || quickStart) items += item("menu-continue", "Continue", going, true);
-		items += item("new-game", "New game", "", !going && !quickStart);
+		items += item("menu-solo", "Play against the computer", "", !going && !quickStart);
+		items += item("new-game", "New game");
 		if (account) items += item("menu-online", "Online games");
 		items += item("load-file", "Load a saved game");
 	}
@@ -2841,9 +2882,12 @@ function planningPanel(): string {
 	for (const pid of game.turnOrder) {
 		const p = game.players[pid];
 		const done = !pend.includes(pid);
-		html += `<button class="tab ${pid === planner ? "on" : ""} ${done ? "done" : ""}" data-act="tab" data-pid="${pid}" ${online && !online.mine.includes(pid) ? "disabled" : ""} style="--c:${p.colour}">${done ? "✓ " : ""}${esc(p.name)}${online?.seats[pid].computer ? ` <span title="Played by the computer">⚙</span>` : ""}</button>`;
+		html += `<button class="tab ${pid === planner ? "on" : ""} ${done ? "done" : ""}" data-act="tab" data-pid="${pid}" ${(online && !online.mine.includes(pid)) || isBot(pid) ? "disabled" : ""} style="--c:${p.colour}">${done ? "✓ " : ""}${esc(p.name)}${online?.seats[pid].computer || isBot(pid) ? ` <span title="Played by the computer">⚙</span>` : ""}</button>`;
 	}
 	html += `</div>`;
+	if (planner === null && !online && !people().length) {
+		return html + `<div class="panel"><h2>Only the computer players are left</h2><p>You can watch them fight it out, a round at a time.</p><button class="primary" data-act="bots-on">Play the next round</button></div>`;
+	}
 	if (planner === null) {
 		if (online && game.replay) html += `<button class="link" data-act="pb-watch">Watch the last ${replayName()} again</button>`;
 		return html;
@@ -3377,14 +3421,26 @@ function newGameSettings(): NewGameSettings | string {
 	if (names.some((s) => !s)) return "Every player needs a name.";
 	if (new Set(names.map((s) => s.toLowerCase())).size < n) return "Two players have the same name.";
 	if (new Set(colours).size < n) return "Two players have the same colour.";
+	const computers = ngForm.online ? [] : ngForm.kinds.slice(0, n).flatMap((k, i) => (k === "computer" ? [i] : []));
+	if (computers.length === n) return "At least one player has to be a person.";
 	const seedText = ngForm.seed.trim();
 	if (seedText && !/^\d+$/.test(seedText)) return "The seed must be a whole number (or left blank).";
 	return {
 		names,
 		colours,
-		options: { deal: ngForm.deal, placement: ngForm.placement, hotseatPrivacy: ngForm.privacy },
+		options: { deal: ngForm.deal, placement: ngForm.placement, hotseatPrivacy: ngForm.privacy, ...(computers.length ? { computers } : {}) },
 		seed: seedText ? Number(seedText) : null,
 	};
+}
+
+// Computer players go by the names of aliʻi of the time, unless they've been given another
+const ALII_NAMES = ["Kamehameha", "Kahekili", "Kalaniʻōpuʻu", "Kāʻeokūlani", "Peleʻioholani", "Kalanikūpule", "Kaumualiʻi"];
+function nameComputers(): void {
+	ngForm.names.forEach((n, i) => {
+		const computer = ngForm.kinds[i] === "computer";
+		if (computer && NAMES.includes(n)) ngForm.names[i] = ALII_NAMES.find((a) => !ngForm.names.includes(a)) ?? n;
+		if (!computer && ALII_NAMES.includes(n)) ngForm.names[i] = NAMES[i] ?? n;
+	});
 }
 
 function newGameDialog(): string {
@@ -3399,6 +3455,9 @@ function newGameDialog(): string {
 		if (f.online) {
 			const kinds = select("ng-kind", `class="ng-kind" data-i="${i}" aria-label="Who plays ${esc(f.names[i] ?? "")}"`, [["me", "Me"], ["invite", "Someone I invite"], ["computer", "The computer"]], f.kinds[i]);
 			rows += `<div class="ng-row ng-who">${kinds}${f.kinds[i] === "invite" ? `<input class="ng-email" data-i="${i}" type="email" value="${esc(f.emails[i])}" placeholder="email address (optional)" aria-label="${esc(f.names[i] ?? "")}'s email address" />` : ""}</div>`;
+		} else {
+			const who = select("ng-kind", `class="ng-kind" data-i="${i}" aria-label="Who plays ${esc(f.names[i] ?? "")}"`, [[i ? "invite" : "me", "A person"], ["computer", "The computer"]], f.kinds[i] === "computer" ? "computer" : i ? "invite" : "me");
+			rows = rows.replace(/<\/div>$/, `${who}</div>`); // beside the name and colour
 		}
 	}
 	const radio = (name: string, value: string, current: string, label: string, hint: string) =>
@@ -3406,7 +3465,7 @@ function newGameDialog(): string {
 	return `<div class="dialog newgame" role="dialog" aria-modal="true">
 		<h2>New game</h2>
 		${cloud ? `<div class="pb-mode">${([["here", "On this computer"], ["online", "Online"]] as const).map(([v, label]) => `<button class="mode ${(v === "online") === f.online ? "on" : ""}" data-act="ng-where" data-value="${v}">${label}</button>`).join("")}</div>
-		<p class="hint">${f.online ? "Everyone plays from their own computer, when it suits them, and gets an email when it's their turn." : "Everyone takes turns at this computer."}</p>` : ""}
+		<p class="hint">${f.online ? "Everyone plays from their own computer, when it suits them, and gets an email when it's their turn." : "Everyone takes turns at this computer, against each other or the computer players."}</p>` : ""}
 		${f.online ? `<h3>Name of the game</h3><input id="ng-title" value="${esc(f.title)}" maxlength="60" placeholder="Aliʻi Ai Moku" aria-label="Name of the game" />` : ""}
 		<h3>Players</h3>
 		${count}
@@ -3421,9 +3480,9 @@ function newGameDialog(): string {
 		${f.online ? `<h3>If someone goes quiet</h3>
 		<div class="ng-quiet"><label>Send a reminder after ${select("", `id="ng-remind"`, [["1", "1 day"], ["2", "2 days"], ["3", "3 days"], ["5", "5 days"], ["", "never"]], f.remind)}</label>
 		<label>Let the computer play for them after ${select("", `id="ng-takeover"`, [["3", "3 days"], ["5", "5 days"], ["7", "7 days"], ["14", "14 days"], ["", "never: the host decides"]], f.takeover)}</label></div>
-		<p class="hint">The computer holds ground, defends and hires, but never attacks. The player can take their seat back at any time.</p>` : `
-		<h3>Playing on one computer</h3>
-		<label class="ng-choice"><input type="checkbox" id="ng-privacy" ${f.privacy ? "checked" : ""} /> <span>Keep each player's orders secret<br /><span class="hint">A "pass to [name]" screen comes between players, in setup and every round. Turn it off to play every side yourself.</span></span></label>
+		<p class="hint">Standing in for someone, the computer holds ground, defends and hires, but never attacks. They can take their seat back at any time. Seats you set to "The computer" are played to win.</p>` : `
+		${f.kinds.slice(0, f.count).filter((k) => k !== "computer").length < 2 ? "" : `<h3>Playing on one computer</h3>
+		<label class="ng-choice"><input type="checkbox" id="ng-privacy" ${f.privacy ? "checked" : ""} /> <span>Keep each player's orders secret<br /><span class="hint">A "pass to [name]" screen comes between players, in setup and every round. Turn it off to play every side yourself.</span></span></label>`}
 		<h3>Seed</h3>
 		<input id="ng-seed" value="${esc(f.seed)}" placeholder="random" inputmode="numeric" aria-label="Seed" />
 		<p class="hint">The same seed and choices give the same dice. Leave blank for a random game.</p>
@@ -3569,7 +3628,7 @@ if (cloud) {
 	get planner() { return planner; },
 	get playback() { return playback; },
 	// load a saved game state (testing)
-	load(s: GameState) { endPlayback(); game = upgradeState(s); kDrafts = {}; cDrafts = {}; hDrafts = {}; planner = pending()[0] ?? null; resetSelection(); draw(); },
+	load(s: GameState) { endPlayback(); game = upgradeState(s); kDrafts = {}; cDrafts = {}; hDrafts = {}; planner = pending().find((p) => !isBot(p)) ?? null; resetSelection(); draw(); },
 	setDraft(pid: PlayerId, o: KauwelaOrders) { (inKauwela() ? kDrafts : cDrafts)[pid] = o; planner = pid; draw(); },
 	setHiring(pid: PlayerId, o: HiringOrder) { hDrafts[pid] = o; planner = pid; draw(); },
 	look(v: ViewBox) { Object.assign(view, v); draw(); }, // for the pictures in the rules

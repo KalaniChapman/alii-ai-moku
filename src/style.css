@@ -344,3 +344,5 @@ svg.pointing .route:not(.hot), svg.pointing .route-shadow:not(.hot) { opacity: 0
 .menu-small { font-size: 12px; color: #b3c1cd; margin: 22px 0 0; line-height: 1.8; }
 .menu-panel .copyright { font-size: 11px; color: #94a7b8; margin: 8px 0 0; }
 .menu-credit { position: absolute; right: 12px; bottom: 8px; margin: 0; padding: 2px 8px; border-radius: 4px; background: rgba(8, 16, 26, 0.6); font-size: 11px; color: #e8eef4; }
+.ng-row .ng-colour + .ng-kind { flex: 0 0 140px; width: 140px; }
+.ng-row:has(.ng-colour + .ng-kind) .ng-colour { flex: 0 0 88px; width: 88px; }

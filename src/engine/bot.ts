@@ -1,5 +1,5 @@
-// The simple computer player. It stands in for someone who has gone quiet, or fills an
-// empty seat. It never attacks or expands: in the Kauwela it holds its ground, under the
+// The cautious computer player. It stands in for someone who has gone quiet. (A seat of the
+// computer's own is played to win: see strategist.ts.) It never attacks or expands: in the Kauwela it holds its ground, under the
 // player's own standing orders if they left any; in consolidation it brings spare units
 // up to its borders; in the Makahiki it hires, and places new units where it is most exposed.
 // It sees only what any player can see on the board.

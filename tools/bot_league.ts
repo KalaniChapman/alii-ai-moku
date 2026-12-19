@@ -1,0 +1,82 @@
+// Plays computer players against each other, to tune them and to check that a change really
+// helps. Each table seats the entrants in turn, so no one gains from going first.
+//
+//	npx esbuild tools/bot_league.ts --bundle --platform=node --format=esm --outfile=/tmp/league.mjs
+//	node /tmp/league.mjs games=40 players=4 a=new b=simple
+//	node /tmp/league.mjs a=new b=new,fear:0.3,koa:0.6      (the same bot with other settings)
+import { botConsolidation, botDraft, botHiring, botKauwela, botSetup } from "../src/engine/bot";
+import { pendingPlayers, submitOrder, type AnyOrder } from "../src/engine/online";
+import { emptyOrders } from "../src/engine/kauwela";
+import { randomHiringOrder } from "../src/engine/makahiki";
+import { newGame } from "../src/engine/setup";
+import { mokuOwnedBy } from "../src/engine/state";
+import { strategistConsolidation, strategistHiring, strategistKauwela, TEMPER, type Temper } from "../src/engine/strategist";
+import type { GameState, PlayerId } from "../src/engine/types";
+
+const args = Object.fromEntries(process.argv.slice(2).map((a) => a.split("=") as [string, string]));
+const games = Number(args.games ?? 40);
+const players = Number(args.players ?? 4);
+const rounds = Number(args.rounds ?? 25);
+const entrant = (spec: string) => {
+	const [kind, ...sets] = spec.split(",");
+	const t: Temper = { ...TEMPER };
+	for (const x of sets) {
+		const [k, v] = x.split(":");
+		(t as unknown as Record<string, unknown>)[k] = v === "true" ? true : v === "false" ? false : Number(v);
+	}
+	return { spec, kind, t };
+};
+const side = [entrant(args.a ?? "new"), entrant(args.b ?? "simple")];
+const time: Record<string, number[]> = {};
+const bad: string[] = [];
+
+function order(s: GameState, p: PlayerId, e: (typeof side)[0], rng: { state: number }): AnyOrder {
+	const simple = e.kind === "simple";
+	if (s.phase.name === "draft") return botDraft(s, rng);
+	if (s.phase.name === "setup") return botSetup(s, p, rng);
+	if (s.phase.name === "makahiki") {
+		if (s.phase.step === "consolidation") return simple ? botConsolidation(s, p) : strategistConsolidation(s, p, e.t);
+		return simple ? botHiring(s, p, rng) : strategistHiring(s, p, rng, e.t);
+	}
+	return simple ? botKauwela(s, p) : strategistKauwela(s, p, e.t);
+}
+
+const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0 }));
+let finished = 0;
+let length = 0;
+for (let g = 0; g < games; g++) {
+	// half the seats each, swapped every other game with the same deal
+	const seat = (p: number) => (p + g) % 2;
+	let s = newGame(["A", "B", "C", "D", "E", "F", "G"].slice(0, players), 1000 + (g >> 1), { deal: "random", placement: "players" });
+	const rng = { state: g * 7919 + 1 };
+	while (s.phase.name !== "over" && s.round <= rounds) {
+		const p = pendingPlayers(s)[0];
+		const e = side[seat(p)];
+		const key = `${e.spec} ${s.phase.name === "makahiki" ? s.phase.step : s.phase.name}`;
+		const t0 = performance.now();
+		const o = order(s, p, e, rng);
+		(time[key] ??= []).push(performance.now() - t0);
+		const r = submitOrder(s, p, o);
+		if (r.ok) s = r.value;
+		else {
+			bad.push(`game ${g} round ${s.round} ${key}: ${r.error}`);
+			const f = submitOrder(s, p, s.phase.name === "makahiki" && s.phase.step === "hiring" ? randomHiringOrder(s, p, rng) : emptyOrders());
+			if (!f.ok) throw new Error(f.error);
+			s = f.value;
+		}
+	}
+	if (s.phase.name === "over") finished++;
+	length += s.round;
+	if (args.say) console.log(`game ${g}: round ${s.round} ${s.phase.name} ${s.players.map((p) => `${side[seat(p.id)].kind} ${mokuOwnedBy(s, p.id).length}`).join(" | ")}`);
+	for (const p of s.players) {
+		const t = tally[seat(p.id)];
+		t.seats++;
+		t.moku += mokuOwnedBy(s, p.id).length;
+		if (p.eliminated) t.out++;
+		if (s.phase.name === "over" && s.phase.winner === p.id) t.wins++;
+	}
+}
+console.log(`${games} games of ${players}: ${finished} won within ${rounds} rounds, ${(length / games).toFixed(1)} rounds each`);
+side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}`));
+if (args.time) for (const [k, v] of Object.entries(time)) console.log(`  ${k.padEnd(40)} mean ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1)} ms  worst ${Math.max(...v).toFixed(0)} ms`);
+if (bad.length) console.log(`${bad.length} illegal orders, e.g. ${bad.slice(0, 5).join("\n  ")}`);

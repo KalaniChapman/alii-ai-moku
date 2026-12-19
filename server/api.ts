@@ -347,7 +347,9 @@ async function change(d: Deps, id: string, actor: string | null, plan?: (g: Game
 
 async function save(d: Deps, g: Game, from: GameState, actor: string | null, first?: (s: GameState) => GameState): Promise<boolean> {
 	const bots = new Set(g.seats.filter(isComputer).map((s) => s.seat));
-	const { state, replays } = advanceGame(from, (p: PlayerId) => bots.has(p), d.random, first);
+	// a seat with no player of its own is played to win; one that's being looked after for someone, cautiously
+	const own = new Set(g.seats.filter((s) => !s.user_id).map((s) => s.seat));
+	const { state, replays } = advanceGame(from, (p: PlayerId) => bots.has(p), d.random, first, (p: PlayerId) => own.has(p));
 	const over = state.phase.name === "over";
 	const turn = turnKey(state);
 	const pending = pendingPlayers(state);

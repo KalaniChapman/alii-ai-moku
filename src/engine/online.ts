@@ -3,6 +3,7 @@
 // the game with everyone else's secrets left out.
 
 import { botConsolidation, botDraft, botHiring, botKauwela, botSetup } from "./bot";
+import { strategistConsolidation, strategistHiring, strategistKauwela } from "./strategist";
 import { REGION_BY_ID } from "./board";
 import { emptyOrders, pendingKauwelaPlayers, submitKauwela, withdrawKauwela } from "./kauwela";
 import { emptyHiring, pendingConsolidationPlayers, pendingHiringPlayers, randomHiringOrder, submitConsolidation, submitHiring, withdrawConsolidation, withdrawHiring } from "./makahiki";
@@ -174,7 +175,12 @@ export function cleanOrder(s: GameState, pid: PlayerId, x: unknown): Result<AnyO
 
 // ---------- the computer's turns ----------
 
-function botOrder(s: GameState, pid: PlayerId, rng: Rng): AnyOrder {
+// There are two computer players. The cautious one (bot.ts) stands in for a person who has
+// gone quiet: it holds their ground and never risks their forces. The other (strategist.ts)
+// has a seat of its own, and plays to win.
+function botOrder(s: GameState, pid: PlayerId, rng: Rng, toWin: boolean): AnyOrder {
+	if (toWin && s.phase.name === "kauwela") return strategistKauwela(s, pid);
+	if (toWin && s.phase.name === "makahiki") return s.phase.step === "consolidation" ? strategistConsolidation(s, pid) : strategistHiring(s, pid, rng);
 	switch (s.phase.name) {
 		case "draft": return botDraft(s, rng);
 		case "setup": return botSetup(s, pid, rng);
@@ -190,20 +196,26 @@ function fallbackOrder(s: GameState, pid: PlayerId, rng: Rng): AnyOrder {
 	return emptyOrders();
 }
 
-export function submitForBot(s: GameState, pid: PlayerId, rng: Rng): GameState {
-	const r = submitOrder(s, pid, botOrder(s, pid, rng));
+export function submitForBot(s: GameState, pid: PlayerId, rng: Rng, toWin = false): GameState {
+	const r = submitOrder(s, pid, botOrder(s, pid, rng, toWin));
 	if (r.ok) return r.value;
 	const f = submitOrder(s, pid, fallbackOrder(s, pid, rng));
 	if (!f.ok) throw new Error(`The computer has no legal order in ${turnKey(s)}: ${r.error} / ${f.error}`);
 	return f.value;
 }
 
+// The server may only compute for 2 seconds per request. Should a chain of computer turns
+// ever take this long, the rest give quick, cautious orders.
+const THINKING_MS = 900;
+
 // Take the computer's turns until a person is being waited on (or the game ends). With no
 // people left to wait for, it stops rather than play on by itself. Returns every
 // resolution on the way, so no one misses one, and leaves them out of the state.
+// `toWin` says which computer players have a seat of their own.
 // `reseed` gives fresh dice before each submission: the dice can't be worked out from earlier rolls.
-export function advanceGame(start: GameState, isBot: (p: PlayerId) => boolean, reseed: () => number, first?: (s: GameState) => GameState): { state: GameState; replays: Replay[] } {
+export function advanceGame(start: GameState, isBot: (p: PlayerId) => boolean, reseed: () => number, first?: (s: GameState) => GameState, toWin: (p: PlayerId) => boolean = () => false): { state: GameState; replays: Replay[] } {
 	let s = clone(start);
+	const began = Date.now();
 	const replays: Replay[] = [];
 	const step = (f: (s: GameState) => GameState) => {
 		s.rng = { state: reseed() >>> 0 };
@@ -219,7 +231,7 @@ export function advanceGame(start: GameState, isBot: (p: PlayerId) => boolean, r
 		if (bot === undefined) break;
 		// anyone still in the game who isn't a computer?
 		if (!s.players.some((p) => !p.eliminated && !isBot(p.id))) break;
-		step((x) => submitForBot(x, bot, { state: reseed() >>> 0 }));
+		step((x) => submitForBot(x, bot, { state: reseed() >>> 0 }, toWin(bot) && Date.now() - began < THINKING_MS));
 	}
 	return { state: s, replays };
 }

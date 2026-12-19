@@ -1,0 +1,86 @@
+// The computer player that plays to win
+import { describe, expect, it } from "vitest";
+import { DEFAULT_COMBAT_ORDERS, estimateLand, type Fighter } from "../src/engine/combat";
+import { countsOf, odds } from "../src/engine/odds";
+import { advanceGame, pendingPlayers, submitForBot, submitOrder, type AnyOrder } from "../src/engine/online";
+import { botDraft, botSetup } from "../src/engine/bot";
+import { newGame } from "../src/engine/setup";
+import { addUnit, createGame, mokuOwnedBy } from "../src/engine/state";
+import { strategistConsolidation, strategistHiring, strategistKauwela } from "../src/engine/strategist";
+import type { UnitType } from "../src/engine/rules";
+import type { GameState, PlayerId } from "../src/engine/types";
+
+const names = ["A", "B", "C", "D", "E", "F", "G"];
+const force = (s: string): Fighter[] => s.split(" ").map((t, i) => ({ id: `${s}${i}`, type: t as UnitType }));
+
+describe("quick odds", () => {
+	it("agree with the real battles", () => {
+		const cases = [
+			["pololu pololu pololu", "pololu pololu"], ["koa maa pololu pololu", "koa ihe pololu"], ["pikoi pikoi pololu pololu", "koa koa pololu"],
+			["lua lua pololu", "koa koa pololu pololu"], ["alii koa maa pololu", "pikoi pikoi ihe koa"], ["ihe ihe maa koa pololu pololu", "alii koa pikoi pololu pololu"],
+		];
+		for (const [a, d] of cases) for (const landing of [false, true]) {
+			const slow = estimateLand({ units: force(a), orders: DEFAULT_COMBAT_ORDERS }, { units: force(d), orders: DEFAULT_COMBAT_ORDERS }, { defenderFreeRound: landing }, 4000).attackerWins;
+			const quick = odds(countsOf(force(a)), countsOf(force(d)), landing, 4000).win;
+			expect(Math.abs(slow - quick), `${a} against ${d}${landing ? " (landing)" : ""}: ${slow} and ${quick}`).toBeLessThan(0.04);
+		}
+	});
+});
+
+// What it wants to do, with no second chance if that isn't legal
+function wanted(s: GameState, p: PlayerId, rng: { state: number }): AnyOrder {
+	if (s.phase.name === "draft") return botDraft(s, rng);
+	if (s.phase.name === "setup") return botSetup(s, p, rng);
+	if (s.phase.name === "makahiki") return s.phase.step === "consolidation" ? strategistConsolidation(s, p) : strategistHiring(s, p, rng);
+	return strategistKauwela(s, p);
+}
+
+describe("the computer player that plays to win", () => {
+	it("only ever gives legal orders, with 2 to 7 players", { timeout: 240_000 }, () => {
+		for (let n = 2; n <= 7; n++) for (let seed = 1; seed <= 2; seed++) {
+			let s = newGame(names.slice(0, n), seed * 10 + n, { deal: seed % 2 ? "ranked" : "random", placement: "players" });
+			const rng = { state: seed };
+			while (s.phase.name !== "over" && s.round <= 9) {
+				const r = submitOrder(s, pendingPlayers(s)[0], wanted(s, pendingPlayers(s)[0], rng));
+				if (!r.ok) throw new Error(`${n} players, seed ${seed}, round ${s.round}: ${r.error}`);
+				s = r.value;
+			}
+		}
+	});
+
+	it("beats the cautious one", { timeout: 240_000 }, () => {
+		for (let seed = 1; seed <= 4; seed++) {
+			let s = newGame(names.slice(0, 2), seed, { deal: "random", placement: "random" });
+			const bold = seed % 2;
+			const rng = { state: seed };
+			while (s.phase.name !== "over" && s.round <= 15) {
+				const p = pendingPlayers(s)[0];
+				s = submitForBot(s, p, rng, p === bold);
+			}
+			expect(mokuOwnedBy(s, bold).length).toBeGreaterThan(20);
+		}
+	});
+
+	it("walks into undefended moku, but not into a hopeless fight", () => {
+		const s = createGame(["A", "B"], 1);
+		s.round = 3;
+		s.phase = { name: "kauwela", submitted: {} };
+		s.owner.kaupo = 0;
+		s.owner.honuaula = 1;
+		s.owner.kohala = 1;
+		for (let i = 0; i < 4; i++) addUnit(s, "pololu", 0, { at: "moku", moku: "kaupo" });
+		for (let i = 0; i < 12; i++) addUnit(s, "koa", 1, { at: "moku", moku: "honuaula" });
+		const to = strategistKauwela(s, 0).land.flatMap((m) => m.path);
+		expect(to).toContain("hana");
+		expect(to).not.toContain("honuaula");
+	});
+
+	it("takes its own seats online, while the cautious one stands in for people", () => {
+		const s = newGame(names.slice(0, 3), 4, { deal: "random", placement: "random" });
+		s.round = 2;
+		const r = advanceGame(s, (p) => p !== 0, () => 5, undefined, (p) => p === 1);
+		const sent = r.state.phase.name === "kauwela" ? r.state.phase.submitted : {};
+		expect(sent[1].land.length).toBeGreaterThan(0);
+		expect(sent[2].land).toHaveLength(0);
+	});
+});

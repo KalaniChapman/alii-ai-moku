@@ -71,6 +71,7 @@ export interface Waa {
 export interface GameOptions {
 	deal: "random" | "ranked"; // moku dealt at random, or chosen from each player's ranked list
 	placement: "players" | "random"; // starting units placed by each player, or at random
+	computers?: PlayerId[]; // on one screen: the players the computer plays (online, the server keeps track)
 	hotseatPrivacy: boolean; // on one screen: a hand-over screen between players, keeping each one's orders secret
 }
 
