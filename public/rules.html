@@ -15,6 +15,8 @@ body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 "N
 h1, h2, h3 { font-family: "Noto Serif", Georgia, serif; line-height: 1.25; }
 h1 { font-size: 42px; margin: 0; color: #ffe9c4; }
 h2 { font-size: 27px; color: var(--red); margin: 60px 0 10px; padding-top: 14px; border-top: 2px solid var(--line); }
+h2 small { display: block; font: 600 16px/1.4 "Noto Sans", sans-serif; color: var(--soft); margin-top: 2px; }
+nav small { display: block; font-size: 12px; line-height: 1.3; }
 h3 { font-size: 18.5px; margin: 28px 0 4px; }
 p { margin: 10px 0; }
 a { color: #1f5f93; }
@@ -126,14 +128,14 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li><a href="#sea">Moving by sea</a></li>
 	<li><a href="#steps">Who gets there first</a></li>
 	<li><a href="#attacks">Attacks</a></li>
-	<li><a href="#command">The aliʻi’s command</a></li>
+	<li><a href="#alii-mana"><span lang="haw">Ka mana o ke aliʻi</span> <small>The aliʻi’s mana</small></a></li>
 	<li><a href="#battle">Battles on land</a></li>
 	<li><a href="#landings">Landings</a></li>
 	<li><a href="#seabattle">Battles at sea</a></li>
 	<li><a href="#duel">Single combat</a></li>
 	<li><a href="#standing">Standing orders</a></li>
 	<li><a href="#consolidation">Consolidation</a></li>
-	<li><a href="#mana">Makahiki: mana</a></li>
+	<li><a href="#mana">Makahiki: gaining and losing mana</a></li>
 	<li><a href="#hiring">Makahiki: puaʻa and hiring</a></li>
 	<li><a href="#succession">When an aliʻi dies</a></li>
 	<li><a href="#changes">What has changed</a></li>
@@ -227,7 +229,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <h2 id="land">Moving by land</h2>
 <div class="key"><p><b>Reading the examples.</b> Each picture shows the board <b>after</b> that step, with arrows for how the pieces got there. Arrows are in the player’s colour.</p>
 <ul class="legend"><li><svg viewBox="0 0 54 22" aria-hidden="true"><path d="M4 11H40" stroke="#22201c" stroke-width="4.5" stroke-linecap="round"  fill="none"/><path d="M52 11 38 4v14z" fill="#22201c"/></svg> marching</li><li><svg viewBox="0 0 54 22" aria-hidden="true"><path d="M4 11H40" stroke="#22201c" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="9 6" fill="none"/><path d="M52 11 38 4v14z" fill="#22201c"/></svg> by waʻa</li><li><svg viewBox="0 0 54 22" aria-hidden="true"><path d="M4 11H40" stroke="#22201c" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="0.1 6" fill="none"/><path d="M52 11 38 4v14z" fill="#22201c"/></svg> getting on or off a waʻa</li><li><svg viewBox="0 0 22 22" style="width:22px" aria-hidden="true"><circle cx="11" cy="11" r="10" fill="#c8321f"/><text x="11" y="15.5" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">⚔</text></svg> an attack</li><li><svg viewBox="0 0 22 22" style="width:22px" aria-hidden="true"><circle cx="11" cy="11" r="10" fill="#c8321f"/><text x="11" y="15.5" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">✕</text></svg> not allowed</li></ul></div>
-<p>Each unit may march <b>one moku</b> per Kauwela, into a neighbouring moku. Units with the aliʻi may go further (see <a href="#command">the aliʻi’s command</a>).</p>
+<p>Each unit may march <b>one moku</b> per Kauwela, into a neighbouring moku. Units with the aliʻi may go further (see <a href="#alii-mana">the aliʻi’s mana</a>).</p>
 <figure class="wide"><img src="rules/where.webp" alt="Arrows from Līhuʻe to its four neighbours, and a crossed-out arrow over the cliffs between Hanalei and Waimea" /><figcaption>Where Kāʻeokūlani’s units in Līhuʻe can march: into his own Hanalei and Kōloa, into empty Kawaihau (which he’d take), or into Waimea, where an enemy means a battle. The units in Hanalei <b>can’t</b> march to Waimea, because of the cliffs.</figcaption></figure>
 <figure class="wide"><img src="rules/march.webp" alt="The orders window for Wailuku beside the map, with places to march highlighted" /><figcaption>Ordering a march from Wailuku. Click a moku to open its window.<ol>
 	<li>Units <b>staying.</b> Click one to send it across.</li>
@@ -322,7 +324,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 </div><p>To fight as one force, units have to start in the same moku, or be gathered up by the aliʻi on the way.</p></section>
 <div class="key"><p><b>In the first round, no one may attack an aliʻi’s force:</b> a moku with an aliʻi in it, or a fleet at sea with an aliʻi aboard. The aliʻi’s own force may still attack others.</p></div>
 
-<h2 id="command">The aliʻi’s command</h2>
+<h2 id="alii-mana"><span lang="haw">Ka mana o ke aliʻi</span> <small>The aliʻi’s mana</small></h2>
 <p>As your mana grows, the units <b>with your aliʻi</b> can do more.</p>
 <div class="scroll"><table id="command-table">
 <tr><th>Mana</th><th class="n">Land moves</th><th class="n">Attacks</th><th class="n">Sea zones sailed</th><th class="n">Waʻa actions</th></tr>
@@ -332,7 +334,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <tr data-mana="8"><td>8–9</td><td class="n">3</td><td class="n">2</td><td class="n">6</td><td class="n">7</td></tr>
 <tr data-mana="10"><td>10 or more</td><td class="n">3</td><td class="n">3</td><td class="n">6</td><td class="n">7</td></tr>
 </table></div>
-<p>Don’t add moves and attacks together. At mana 5 your aliʻi’s force has 2 land moves, and either or both can be attacks. It can’t go 4 moku. The bonuses follow your mana as it is now, and you lose them if it drops.</p>
+<p>Don’t add moves and attacks together. At mana 5 your aliʻi’s force has 2 land moves, and either or both can be attacks. It can’t go 4 moku. The bonuses follow your mana as it is now, and you lose them if it drops. To see how mana rises and falls, and what else it brings, go to <a href="#mana">gaining and losing mana</a>.</p>
 <section class="ex"><h3>Gathering units on the way</h3>
 <p>At mana 3, an aliʻi’s force has 2 land moves. Kahekili marches from Lāhainā through Wailuku to attack Honuaʻula.</p>
 <div class="grid c3">
@@ -503,7 +505,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li><b>Put units ashore</b> on empty Kahoʻolawe, and take it.</li>
 </ol>The crossed-out moves aren’t allowed: marching into Honuaʻula, where enemy units are, and sailing to another sea zone.</figcaption></figure>
 
-<h2 id="mana">Makahiki: mana</h2>
+<h2 id="mana">Makahiki: gaining and losing mana</h2>
 <p>Mana is your aliʻi’s personal and spiritual power, and their authority as a chief. At each Makahiki, everything that happened in the round is added up into one change.</p>
 <div class="scroll"><table id="event-table">
 <tr><th>What happened</th><th class="n">Mana</th></tr>
@@ -517,7 +519,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <tr data-event="aliiLost"><td>Your aliʻi was killed in battle</td><td class="n">−3</td></tr>
 </table></div>
 <h3>Levels</h3>
-<p>Each level brings extra puaʻa every round you’re at it. Its gift comes only the first time you reach it, and you still get the gifts of any levels you skip on the way up.</p>
+<p>Each level brings extra puaʻa every round you’re at it. Its gift comes only the first time you reach it, and you still get the gifts of any levels you skip on the way up. For what the extra moves and attacks let your aliʻi’s force do, see <a href="#alii-mana">the aliʻi’s mana</a>.</p>
 <div class="scroll"><table id="level-table">
 <tr><th class="n">Mana</th><th class="n">Puaʻa each round</th><th>Gift, the first time</th><th>Your aliʻi</th></tr>
 <tr data-level="1"><td class="n">1</td><td class="n">+1</td><td></td><td></td></tr>
