@@ -9,7 +9,7 @@ import {
 	waaActionLimit, withdrawKauwela,
 } from "./engine/kauwela";
 import {
-	applyHiringOrder, canHire, costOf, emptyHiring, grantFor, hireCost, pendingConsolidationPlayers, pendingHiringPlayers, placementCap,
+	applyHiringOrder, canHire, costOf, emptyHiring, grantFor, hireCost, pendingConsolidationPlayers, pendingHiringPlayers, placementRoom,
 	placementPool, previewConsolidation, promotionFor, submitConsolidation, submitHiring, validateHiring, withdrawConsolidation, withdrawHiring,
 } from "./engine/makahiki";
 import { describeCandidate } from "./engine/mana";
@@ -789,8 +789,8 @@ function targetsForMode(): Set<RegionId> {
 			return t;
 		}
 		if (mode.what === "unit") {
-			const cap = placementCap(game, planner, placementPool(game, planner, hDraft().hire).units.length);
-			for (const m of owned) if (hDraft().units.filter((x) => x.moku === m).length < cap) t.add(m);
+			const total = placementPool(game, planner, hDraft().hire).units.length;
+			for (const [m, room] of placementRoom(game, planner, total, hDraft().units)) if (room > 0) t.add(m);
 		} else if (mode.what === "waa") {
 			// step 2: the sea zones of the chosen moku's beaches (or another coastal moku, to change your mind)
 			if (mode.moku) for (const b of moku(mode.moku).beaches) t.add(b.sea);

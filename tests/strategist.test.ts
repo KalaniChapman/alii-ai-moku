@@ -3,9 +3,10 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_COMBAT_ORDERS, estimateLand, type Fighter } from "../src/engine/combat";
 import { countsOf, odds } from "../src/engine/odds";
 import { advanceGame, pendingPlayers, submitForBot, submitOrder, type AnyOrder } from "../src/engine/online";
+import { moku } from "../src/engine/board";
 import { botDraft, botSetup } from "../src/engine/bot";
 import { newGame } from "../src/engine/setup";
-import { addUnit, createGame, mokuOwnedBy } from "../src/engine/state";
+import { addUnit, addWaa, aliiOf, createGame, mokuOwnedBy } from "../src/engine/state";
 import { strategistConsolidation, strategistHiring, strategistKauwela } from "../src/engine/strategist";
 import type { UnitType } from "../src/engine/rules";
 import type { GameState, PlayerId } from "../src/engine/types";
@@ -73,6 +74,55 @@ describe("the computer player that plays to win", () => {
 		const to = strategistKauwela(s, 0).land.flatMap((m) => m.path);
 		expect(to).toContain("hana");
 		expect(to).not.toContain("honuaula");
+	});
+
+	// The aliʻi and a strong force on Niʻihau, with nothing to march to; Kauaʻi lies across the channel
+	const onNiihau = (mana: number): GameState => {
+		const s = createGame(["A", "B"], 1);
+		s.round = 3;
+		s.phase = { name: "kauwela", submitted: {} };
+		s.players[0].mana = mana;
+		s.owner.niihau = 0;
+		s.owner.ewa = 1;
+		addUnit(s, "alii", 0, { at: "moku", moku: "niihau" });
+		for (let i = 0; i < 8; i++) addUnit(s, "koa", 0, { at: "moku", moku: "niihau" });
+		addUnit(s, "alii", 1, { at: "moku", moku: "ewa" });
+		addWaa(s, "waa", 0, { state: "beached", moku: "niihau", sea: moku("niihau").beaches[0].sea });
+		return s;
+	};
+	const sailing = (s: GameState) => {
+		const orders = strategistKauwela(s, 0);
+		const alii = aliiOf(s, 0)!.id;
+		return { orders, acts: Object.values(orders.waa).find((a) => a.some((x) => x.type === "embark" && x.units.includes(alii))) };
+	};
+
+	it("takes its aliʻi to sea", () => {
+		const s = onNiihau(0);
+		const { orders, acts } = sailing(s);
+		expect(acts?.filter((x) => x.type === "beach")).toHaveLength(1);
+		const next = submitOrder(s, 0, orders);
+		expect(next.ok).toBe(true);
+		const done = submitOrder(next.ok ? next.value : s, 1, { waa: {}, land: [] });
+		if (!done.ok) throw new Error(done.error);
+		expect(aliiOf(done.value, 0)!.location).not.toEqual({ at: "moku", moku: "niihau" });
+		expect(mokuOwnedBy(done.value, 0).length).toBeGreaterThan(1);
+	});
+
+	it("uses the extra sailing and marching its aliʻi's mana brings", () => {
+		const s = onNiihau(8);
+		const { orders } = sailing(s);
+		const done = submitOrder((submitOrder(s, 0, orders) as { value: GameState }).value, 1, { waa: {}, land: [] });
+		if (!done.ok) throw new Error(done.error);
+		expect(mokuOwnedBy(done.value, 0).length).toBeGreaterThan(3);
+		expect(done.value.log.filter((l) => l.text.includes("not carried out"))).toEqual([]);
+	});
+
+	it("keeps its aliʻi ashore when a stronger fleet is waiting", () => {
+		const s = onNiihau(0);
+		const z = moku("niihau").beaches[0].sea;
+		const w = addWaa(s, "peleleu", 1, { state: "sea", sea: z });
+		for (let i = 0; i < 18; i++) addUnit(s, "koa", 1, { at: "waa", waa: w.id });
+		expect(sailing(s).acts).toBeUndefined();
 	});
 
 	it("takes its own seats online, while the cautious one stands in for people", () => {

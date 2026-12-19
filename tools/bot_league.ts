@@ -9,9 +9,9 @@ import { pendingPlayers, submitOrder, type AnyOrder } from "../src/engine/online
 import { emptyOrders } from "../src/engine/kauwela";
 import { randomHiringOrder } from "../src/engine/makahiki";
 import { newGame } from "../src/engine/setup";
-import { mokuOwnedBy } from "../src/engine/state";
+import { aliiOf, mokuOwnedBy } from "../src/engine/state";
 import { strategistConsolidation, strategistHiring, strategistKauwela, TEMPER, type Temper } from "../src/engine/strategist";
-import type { GameState, PlayerId } from "../src/engine/types";
+import type { GameState, KauwelaOrders, PlayerId } from "../src/engine/types";
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => a.split("=") as [string, string]));
 const games = Number(args.games ?? 40);
@@ -41,7 +41,7 @@ function order(s: GameState, p: PlayerId, e: (typeof side)[0], rng: { state: num
 	return simple ? botKauwela(s, p) : strategistKauwela(s, p, e.t);
 }
 
-const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0 }));
+const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0, sailed: 0, landings: 0, aliiLost: 0 }));
 let finished = 0;
 let length = 0;
 for (let g = 0; g < games; g++) {
@@ -56,6 +56,15 @@ for (let g = 0; g < games; g++) {
 		const t0 = performance.now();
 		const o = order(s, p, e, rng);
 		(time[key] ??= []).push(performance.now() - t0);
+		if (s.phase.name === "kauwela") {
+			// how often the aliʻi goes to sea, and how many landings it makes
+			const alii = aliiOf(s, p)?.id;
+			for (const acts of Object.values((o as KauwelaOrders).waa)) {
+				if (!acts.some((x) => x.type === "embark" && x.units.includes(alii ?? ""))) continue;
+				tally[seat(p)].sailed++;
+				tally[seat(p)].landings += acts.filter((x) => x.type === "beach").length;
+			}
+		}
 		const r = submitOrder(s, p, o);
 		if (r.ok) s = r.value;
 		else {
@@ -73,10 +82,11 @@ for (let g = 0; g < games; g++) {
 		t.seats++;
 		t.moku += mokuOwnedBy(s, p.id).length;
 		if (p.eliminated) t.out++;
+		t.aliiLost += s.events?.filter((x) => x.player === p.id && x.kind.startsWith("alii-lost")).length ?? 0;
 		if (s.phase.name === "over" && s.phase.winner === p.id) t.wins++;
 	}
 }
 console.log(`${games} games of ${players}: ${finished} won within ${rounds} rounds, ${(length / games).toFixed(1)} rounds each`);
-side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}`));
+side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}  aliʻi sailed ${tally[i].sailed} (${tally[i].landings} landings), fell ${tally[i].aliiLost}`));
 if (args.time) for (const [k, v] of Object.entries(time)) console.log(`  ${k.padEnd(40)} mean ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1)} ms  worst ${Math.max(...v).toFixed(0)} ms`);
 if (bad.length) console.log(`${bad.length} illegal orders, e.g. ${bad.slice(0, 5).join("\n  ")}`);

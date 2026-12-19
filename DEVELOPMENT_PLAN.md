@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 20 December 2026 (rev. 36)
+Last updated: 20 December 2026 (rev. 37)
 
 ## Goal
 
@@ -47,7 +47,7 @@ open a link, submit their orders, and can watch the board at any time.
 | No one to promote | Only when the player has no unit able to take over. Each moku with the player's troops that borders the killer's forces on land, and borders none of the player's other moku, joins the killer on 50%. Checked once, all at the same time, at the very end of the Kauwela, after every order has played out (news travelled slowly). Units at sea don't count. One-moku islands (Niʻihau, Kahoʻolawe) never defect. After an assassination everyone stays loyal. | Decided 10 Dec. |
 | Lua training ground | Placed by the player in one of their moku when level 7 is reached. One lua appears there each Makahiki, starting the next round. Dismantled by a drop of 3; destroyed if an enemy takes the moku. Climbing back to level 7 brings it back. | Decided 10 Dec. |
 | Hiring | Puaʻa are spent exactly (a pīkoi instead of a pololū settles an odd puaʻa). A single puaʻa can't be spent: the aliʻi eats the pig. | Decided 10 Dec. |
-| Placement | Simultaneous. New units (hired and gifts) go one per moku before any moku gets a second; waʻa on any beach of the player's moku: click the moku, then (if it has more than one beach) the sea zone of the beach wanted. | Confirmed 10 Dec; two-step waʻa placement 14 Dec. |
+| Placement | Simultaneous. New units (hired and gifts) go one per moku before any moku gets a second (checked exactly since 20 Dec: before, 4 units in 3 moku could go 2, 2 and none); waʻa on any beach of the player's moku: click the moku, then (if it has more than one beach) the sea zone of the beach wanted. | Confirmed 10 Dec; two-step waʻa placement 14 Dec. |
 | Victory | 24 of the 31 moku (Niʻihau and Kahoʻolawe count) at the end of Makahiki (after consolidation and mana), or the last player left. | Revised 12 Dec, replacing 4.2's 22 of the 29 principal moku. |
 | Lesser aliʻi | Dropped from the game. Level 8 gives a koa, a pīkoi and an ihe (4.2: a lesser aliʻi, a pīkoi and an ihe); the −4 drop row risks one deserter (4.2: lesser aliʻi desert). Older saved games' lesser aliʻi become koa. | Decided 10 Dec: its role was always ambiguous, and choosing a successor from lua, maʻa or koa covers it. |
 | Single combat | Land battles and landings with 20+ units in the battle, 8+ on the weaker side, and somewhere for the defenders to withdraw to. Offered once, before the fighting, by standing orders: challenge (never / with our best champion / with our aliʻi if theirs is there), accept a champion's challenge or decline, honour a lost duel or fight on. Reviewed at the start of round 2. | Decided 11 Dec. |
@@ -153,7 +153,8 @@ You will need to create these accounts; I can do the rest.
    - The attacking bot — *done (20 Dec)*: plays to win, by land and sea, in seats set to "The computer" (`src/engine/strategist.ts`). It sees only the board; weighs every march, attack and landing by the battle odds, what it would win and what it would leave exposed; gathers forces, ships troops between islands, hires, and sets its standing orders. Deterministic and quick (about 10 ms a turn). `tools/bot_league.ts` plays versions against each other.
    - The cautious bot still stands in for people who have gone quiet or handed over their seat.
    - Playing against the computer — *done (20 Dec)*: "Play against the computer" on the opening screen, and computer seats in any game on one computer. If no people are left, the computers can be watched a round at a time.
-   - Possible next steps: an aliʻi that goes to sea with its fleet, several forces timed against one moku, and difficulty levels.
+   - Its aliʻi at sea — *done (20 Dec)*: it sails with its troops where that's the best use of them, weighing the risk of being met at sea, and uses the longer range, repeat landings, extra attacks and marches inland its mana brings. Waʻa leaving the same beach count as its fleet. In 120 four-player games between bots, those whose aliʻi could sail won 69 and those whose couldn't 36.
+   - Possible next steps: several forces timed against one moku, and difficulty levels.
 10. **Polish**
    - Opening screen and illustrated rules — *built 20 Dec*
    - Orders window, new-order highlight, order-to-route highlight, bigger waʻa — *built 17 Dec*

@@ -303,6 +303,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			let taken = 0;
 			for (const id of action.units) {
 				const u = state.units[id];
+				if (!u && !ctx.strict) continue; // fell in a landing earlier this Kauwela
 				if (!u || u.owner !== pid || u.location.at !== "moku" || u.location.moku !== action.moku) {
 					fail(ctx, state, `a unit to pick up is not in ${moku(action.moku).name}`, step);
 					continue;

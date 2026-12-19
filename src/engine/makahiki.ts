@@ -168,10 +168,16 @@ export function grantFor(state: GameState, pid: PlayerId): Grant {
 	return state.phase.name === "makahiki" && state.phase.step === "hiring" ? state.phase.grants[pid] ?? { units: [], waa: [], trainingGround: false } : { units: [], waa: [], trainingGround: false };
 }
 
-// Most new units one moku may take: one each before any gets a second, and so on
-export function placementCap(state: GameState, pid: PlayerId, unitCount: number): number {
-	const owned = mokuOwnedBy(state, pid).length;
-	return owned ? Math.max(1, Math.ceil(unitCount / owned)) : 0;
+// How many more new units each of a player's moku may take, when they have `total` to place and
+// have placed some. Every moku gets one before any gets a second, and so on: with 4 units and
+// 3 moku, one moku gets two and the others one each, in whichever order they're placed.
+export function placementRoom(state: GameState, pid: PlayerId, total: number, placed: { moku: string }[]): Map<string, number> {
+	const owned = mokuOwnedBy(state, pid);
+	const each = owned.length ? Math.floor(total / owned.length) : 0;
+	const count = (m: string) => placed.filter((x) => x.moku === m).length;
+	let extra = owned.length ? total % owned.length : 0; // moku that get one more than the rest
+	for (const m of owned) if (count(m) > each) extra -= count(m) - each;
+	return new Map(owned.map((m) => [m, Math.max(0, each - count(m)) + (count(m) <= each && extra > 0 ? 1 : 0)]));
 }
 
 export function promotionFor(state: GameState, pid: PlayerId): Promotion | undefined {
@@ -257,8 +263,13 @@ export function validateHiring(state: GameState, pid: PlayerId, order: HiringOrd
 		if (!owned.has(x.moku)) errors.push(`You don't hold ${MOKU_NAME(x.moku)}`);
 		per.set(x.moku, (per.get(x.moku) ?? 0) + 1);
 	}
-	const cap = placementCap(state, pid, order.units.length);
-	for (const [m, n] of per) if (n > cap) errors.push(`${MOKU_NAME(m)} has ${n} new units; spread them out (at most ${cap} each, one per moku before any gets a second)`);
+	// every moku gets one new unit before any gets a second, and so on
+	const counts = [...owned].map((m) => [m, per.get(m) ?? 0] as const).sort((a, b) => b[1] - a[1]);
+	if (counts.length && units.length === pool.units.length) {
+		const [most, n] = counts[0];
+		const [least, k] = counts[counts.length - 1];
+		if (n > k + 1) errors.push(`${MOKU_NAME(most)} has ${n} new units and ${MOKU_NAME(least)} ${k || "none"}; spread them out (one per moku before any gets a second)`);
+	}
 	if (!sameMultiset(order.waa.map((x) => x.type), pool.waa)) {
 		const left = pool.waa.length - order.waa.length;
 		errors.push(left > 0 ? `${left} waʻa still to place` : "The waʻa placed don't match what you're getting");

@@ -4,9 +4,9 @@ import { MOKU } from "../src/engine/board";
 import { emptyOrders, submitKauwela } from "../src/engine/kauwela";
 import { leaderlessDefections, manaLines, promotionCandidates } from "../src/engine/mana";
 import {
-	emptyHiring, pendingHiringPlayers, promotionFor, randomHiringOrder, submitConsolidation, submitHiring, validateHiring,
+	emptyHiring, pendingHiringPlayers, promotionFor, randomHiringOrder, submitConsolidation, submitHiring, placementRoom, validateHiring,
 } from "../src/engine/makahiki";
-import { addUnit, addWaa, aliiOf, createGame, unitsInMoku, upgradeState } from "../src/engine/state";
+import { mokuOwnedBy, addUnit, addWaa, aliiOf, createGame, unitsInMoku, upgradeState } from "../src/engine/state";
 import type { GameEvent, GameState, HiringOrder, PlayerId } from "../src/engine/types";
 
 // Two players on Oʻahu, in Makahiki consolidation of round 2
@@ -379,6 +379,25 @@ describe("income, hiring and placement", () => {
 		const s = toHiring(game()); // 7 puaʻa
 		const bad: HiringOrder = { hire: { pololu: 2, pikoi: 1 }, units: [{ moku: "waialua", type: "pololu" }, { moku: "waialua", type: "pololu" }, { moku: "waialua", type: "pikoi" }], waa: [] };
 		expect(validateHiring(s, 0, bad).join()).toContain("spread them out");
+	});
+
+	it("leaves no moku without a new unit while another has two", () => {
+		const s = game();
+		s.owner["waianae"] = 0; // three moku, so four units go two, one and one
+		const t = toHiring(s);
+		const mine = mokuOwnedBy(t, 0);
+		expect(mine).toHaveLength(3);
+		t.players[0].puaa = 8;
+		const order = (...counts: number[]): HiringOrder => ({ hire: { pololu: 4 }, units: counts.flatMap((n, i) => Array.from({ length: n }, () => ({ moku: mine[i], type: "pololu" as const }))), waa: [] });
+		expect(validateHiring(t, 0, order(2, 2, 0)).join()).toContain("spread them out");
+		expect(validateHiring(t, 0, order(1, 2, 1))).toEqual([]);
+		// while placing: the second unit can go to any one moku, but then the others must have theirs
+		const room = (...counts: number[]) => [...placementRoom(t, 0, 4, order(...counts).units).values()];
+		expect(room(0, 0, 0)).toEqual([2, 2, 2]);
+		expect(room(2, 0, 0)).toEqual([0, 1, 1]);
+		expect(room(2, 1, 0)).toEqual([0, 0, 1]);
+		expect(room(1, 1, 1)).toEqual([1, 1, 1]);
+		expect(room(2, 1, 1)).toEqual([0, 0, 0]);
 	});
 
 	it("places waʻa on a beach of the player's own moku", () => {
