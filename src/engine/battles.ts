@@ -102,8 +102,9 @@ function retreatUnits(state: GameState, units: Unit[], r: NonNullable<Retreat>, 
 	}
 }
 
-// Winner of a land battle takes any of the loser's waʻa beached in the moku
-function captureBeached(state: GameState, mokuId: RegionId, winner: PlayerId, step: string): void {
+// Whoever wins a land battle, or marches or lands in a moku no one is defending, takes any
+// enemy waʻa beached there
+export function captureBeached(state: GameState, mokuId: RegionId, winner: PlayerId, step: string): void {
 	for (const w of Object.values(state.waa)) {
 		if (w.owner === winner || w.position.state !== "beached" || w.position.moku !== mokuId) continue;
 		if (unitsOnWaa(state, w.id).length > 0) continue;
@@ -373,8 +374,14 @@ function wantsFight(stance: StandingOrders["navalStance"], own: number, enemy: n
 	return stance === "engage" || (stance === "if-stronger" && own > enemy);
 }
 
-// The loser's empty waʻa: captured on 4+ if the winner has crew to spare, otherwise lost
-function captureAtSea(state: GameState, winner: PlayerId, loserFleet: Waa[], seaId: RegionId, step: string): void {
+// The loser's empty waʻa: captured on 4+ if the winner has crew to spare, otherwise lost.
+// A captured waʻa goes on with the waʻa that took it: the one that has just arrived, if it's
+// the winner's, or else the winner's waʻa with the most units aboard.
+function captureAtSea(state: GameState, winner: PlayerId, loserFleet: Waa[], seaId: RegionId, step: string, mover: Waa, gate?: AttackGate): void {
+	const crewed = fleetIn(state, winner, seaId)
+		.map((w) => ({ w, n: unitsOnWaa(state, w.id).length }))
+		.filter((x) => x.n > 0)
+		.sort((a, b) => Number(b.w.id === mover.id) - Number(a.w.id === mover.id) || b.n - a.n);
 	let spare = fleetUnits(state, fleetIn(state, winner, seaId)).length - fleetIn(state, winner, seaId).length;
 	for (const w of loserFleet) {
 		if (!state.waa[w.id] || unitsOnWaa(state, w.id).length > 0) continue;
@@ -385,6 +392,7 @@ function captureAtSea(state: GameState, winner: PlayerId, loserFleet: Waa[], sea
 			spare--;
 			record(state, winner, "waa-captured", seaId, { weight: waaWeight(w) });
 			log(state, `${state.players[winner].name} captures the waʻa ${w.name}`, step);
+			if (crewed.length) gate?.captured(w, crewed[0].w);
 		} else {
 			delete state.waa[w.id];
 			log(state, `The waʻa ${w.name} is lost at sea`, step);
@@ -396,6 +404,7 @@ function captureAtSea(state: GameState, winner: PlayerId, loserFleet: Waa[], sea
 export interface AttackGate {
 	canInitiate(fleet: Waa[], units: Unit[]): boolean;
 	spend(units: Unit[]): void;
+	captured(w: Waa, by: Waa): void; // a waʻa taken at sea, and the waʻa it goes on with
 }
 
 // A waʻa has just entered (or launched into) a sea zone: fight any enemy fleets there.
@@ -413,6 +422,7 @@ export function navalContact(state: GameState, mover: Waa, step: string, battles
 		if (!state.waa[mover.id]) return;
 		const aFleet = fleetIn(state, pid, seaId);
 		const dFleet = fleetIn(state, def, seaId);
+		if (!aFleet.length) return; // all taken or sunk by an earlier enemy
 		if (!dFleet.length) continue;
 		const aUnits = fleetUnits(state, aFleet);
 		const dUnits = fleetUnits(state, dFleet);
@@ -457,8 +467,8 @@ export function navalContact(state: GameState, mover: Waa, step: string, battles
 			continue;
 		}
 		if (!aUnits.length || !dUnits.length) {
-			if (!dUnits.length) captureAtSea(state, pid, dFleet, seaId, step);
-			if (!aUnits.length) captureAtSea(state, def, aFleet, seaId, step);
+			if (!dUnits.length) captureAtSea(state, pid, dFleet, seaId, step, mover, gate);
+			if (!aUnits.length) captureAtSea(state, def, aFleet, seaId, step, mover, gate);
 			continue;
 		}
 		const r = fightNaval(
@@ -479,8 +489,8 @@ export function navalContact(state: GameState, mover: Waa, step: string, battles
 		battleLines(state, r, step);
 		noteDeaths(state, killUnits(state, r.attackerLost), def, seaId, step);
 		noteDeaths(state, killUnits(state, r.defenderLost), pid, seaId, step);
-		if (r.outcome === "attacker" || r.outcome === "both-destroyed") captureAtSea(state, pid, dFleet, seaId, step);
-		if (r.outcome === "defender" || r.outcome === "both-destroyed") captureAtSea(state, def, aFleet, seaId, step);
+		if (r.outcome === "attacker" || r.outcome === "both-destroyed") captureAtSea(state, pid, dFleet, seaId, step, mover, gate);
+		if (r.outcome === "defender" || r.outcome === "both-destroyed") captureAtSea(state, def, aFleet, seaId, step, mover, gate);
 		// three rounds without a result ("undecided") is inconclusive: no battle won or lost
 		if (r.outcome === "attacker") {
 			record(state, pid, "battle-won", seaId);

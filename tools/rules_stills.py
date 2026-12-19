@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 
 OUT = "public/rules"
 CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
-ONLY = set(sys.argv[1:])
+ONLY = set(a for a in sys.argv[1:] if "=" not in a)
 
 # Sets up a position. owner: {moku: player}; units: {moku: [player, "pololu koa koa"]};
 # waa: [[player, moku or null, sea, "units aboard", type?]]
@@ -46,6 +46,80 @@ MARK = """([n, x, y]) => {
 	d.textContent = n;
 	d.style.cssText = `position:fixed;left:${x - 13}px;top:${y - 13}px;width:26px;height:26px;border-radius:50%;background:#ffd54a;color:#1a1200;font:700 16px/26px "Noto Sans",sans-serif;text-align:center;box-shadow:0 0 0 2.5px #1a1200,0 2px 8px #000;z-index:99`;
 	document.body.append(d);
+}"""
+
+# Draws moves on the board. Each arrow: {from, to: [x, y] on the board, kind, by: player, n: a number,
+# bend: how far it curves}. Kinds: march and sail (solid and dashed), board (dotted: on or off a waʻa),
+# attack (ends in crossed swords), no (a move that isn't allowed).
+ARROWS = """([arrows, viewW]) => {
+	const svg = document.querySelector('#board svg');
+	const k = viewW / svg.getBoundingClientRect().width; // board units in one screen pixel
+	const NS = 'http://www.w3.org/2000/svg';
+	const colours = ['#ff5a45', '#3d9bff', '#f5c53a', '#3ecb72'];
+	const el = (t, a, p) => { const e = document.createElementNS(NS, t); for (const [x, v] of Object.entries(a)) e.setAttribute(x, v); p.append(e); return e; };
+	svg.querySelector('.still-arrows')?.remove();
+	const g = el('g', { class: 'still-arrows', 'pointer-events': 'none' }, svg);
+	for (const a of arrows) {
+		const [x0, y0] = a.from, [x1, y1] = a.to;
+		const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+		const b = (a.bend ?? 0.18) * len;
+		const cx = (x0 + x1) / 2 + ((y1 - y0) / len) * b, cy = (y0 + y1) / 2 - ((x1 - x0) / len) * b;
+		const tl = Math.hypot(x1 - cx, y1 - cy) || 1, ux = (x1 - cx) / tl, uy = (y1 - cy) / tl;
+		const c = a.kind === 'no' ? '#e9edf2' : colours[a.by ?? 0];
+		const W = (a.kind === 'board' ? 5 : 8) * k, H = (a.kind === 'board' ? 20 : 27) * k;
+		const ex = x1 - ux * H * 0.8, ey = y1 - uy * H * 0.8;
+		const d = `M ${x0} ${y0} Q ${cx} ${cy} ${ex} ${ey}`;
+		const dash = a.kind === 'sail' || a.sea ? `${18 * k} ${11 * k}` : a.kind === 'board' ? `${0.1 * k} ${10 * k}` : a.kind === 'no' ? `${9 * k} ${8 * k}` : 'none';
+		const head = `${x1},${y1} ${x1 - ux * H - uy * H * 0.55},${y1 - uy * H + ux * H * 0.55} ${x1 - ux * H + uy * H * 0.55},${y1 - uy * H - ux * H * 0.55}`;
+		for (const [w, col] of [[W + 6 * k, '#0b1420'], [W, c]]) {
+			el('path', { d, fill: 'none', stroke: col, 'stroke-width': w, 'stroke-linecap': 'round', 'stroke-dasharray': dash }, g);
+			el('polygon', { points: head, fill: col, stroke: col, 'stroke-width': col === c ? 0 : 6 * k, 'stroke-linejoin': 'round' }, g);
+		}
+		const mx = (x0 + 2 * cx + x1) / 4, my = (y0 + 2 * cy + y1) / 4;
+		const badge = (x, y, text, fill, ink, r, size) => {
+			el('circle', { cx: x, cy: y, r: r * k, fill, stroke: '#0b1420', 'stroke-width': 3 * k }, g);
+			const t = el('text', { x, y: y + size * 0.35 * k, 'text-anchor': 'middle', fill: ink, 'font-size': size * k, 'font-weight': 700, 'font-family': 'Noto Sans, sans-serif' }, g);
+			t.textContent = text;
+		};
+		if (a.kind === 'attack') badge(a.at?.[0] ?? mx, a.at?.[1] ?? my, '⚔', '#c8321f', '#fff', 21, 27);
+		if (a.kind === 'no') badge(mx, my, '✕', '#c8321f', '#fff', 18, 24);
+		if (a.ok) badge(mx, my, '✓', '#2f7d4f', '#fff', 18, 24);
+		if (a.n) badge(a.nat?.[0] ?? x0 + (cx - x0) * 0.5, a.nat?.[1] ?? y0 + (cy - y0) * 0.5, a.n, '#ffd54a', '#1a1200', 18, 24);
+	}
+}"""
+
+# Plays orders through the engine and keeps the replay. Units are named by where they start:
+# "kaupo/koa pololu" is a koa and a pololū from Kaupō, "w0/..." units aboard the first waʻa.
+PLAY = """async (orders) => {
+	const K = await import('/src/engine/kauwela.ts');
+	const base = structuredClone(aam.game);
+	const waa = Object.values(base.waa).map((w) => w.id);
+	const pick = (sel) => {
+		const [place, list] = sel.split('/');
+		const there = Object.values(base.units).filter((u) => place[0] === 'w' && /^w\\d+$/.test(place) ? u.location.waa === waa[place.slice(1)] : u.location.moku === place);
+		const all = list === 'all' ? there : list.split(' ').map((t) => there.splice(there.findIndex((u) => u.type === t), 1)[0]);
+		if (all.some((u) => !u)) throw new Error('no such units: ' + sel);
+		return all.map((u) => u.id);
+	};
+	let s = base;
+	for (const pid of base.turnOrder) {
+		const o = orders[pid] ?? {};
+		const r = K.submitKauwela(s, pid, {
+			land: (o.land ?? []).map(([sel, path, fromLanding]) => ({ units: sel.split('+').flatMap(pick), path, ...(fromLanding ? { fromLanding } : {}) })),
+			waa: Object.fromEntries((o.waa ?? []).map(([i, acts]) => [waa[i], acts.map(([type, at, sel]) => ({ type, ...(type === 'move' ? { to: at } : at ? { moku: at } : {}), ...(sel ? { units: sel.split('+').flatMap(pick) } : {}) }))])),
+			moku: o.moku, standing: base.players[pid].standing,
+		});
+		if (!r.ok) throw new Error(r.error);
+		s = r.value;
+	}
+	window.example = { base, frames: s.replay.frames };
+	return s.replay.frames.map((f) => f.label + ' | ' + f.log.join(' ; '));
+}"""
+
+SHOW = """(i) => {
+	const { base, frames } = window.example;
+	const f = i < 0 ? base : frames[i];
+	aam.load({ ...structuredClone(base), units: structuredClone(f.units), waa: structuredClone(f.waa), owner: { ...f.owner }, phase: { name: 'over', winner: null } });
 }"""
 
 class Shot:
@@ -96,6 +170,24 @@ class Shot:
 	def submit(self):
 		self.click("[data-act=review]")
 		self.click("[data-act=review-submit]")
+
+	def example(self, name, view, setup, orders, panels, size=(908, 640), say=False):
+		"""A worked example: play the orders, then one picture for each panel (frame number, arrows).
+		Frame 0 is the board before anything happens."""
+		self.setup(**setup)
+		logs = self.g.evaluate(PLAY, {str(p): o for p, o in orders.items()})
+		if say or "SAY" in os.environ:
+			for i, l in enumerate(logs): print("   ", i, l)
+		for n, (frame, arrows) in enumerate(panels, 1):
+			self.g.evaluate(SHOW, frame)
+			self.look(*view)
+			self.g.evaluate(ARROWS, [arrows, view[2]])
+			r = self.g.locator("#board").bounding_box()
+			img = Image.open(io.BytesIO(self.g.screenshot(clip={"x": r["x"], "y": r["y"], "width": size[0], "height": size[1]}))).convert("RGB")
+			img = img.resize((960, round(960 * size[1] / size[0])), Image.LANCZOS)
+			f = f"{OUT}/{name}-{n}.webp"
+			img.save(f, quality=84, method=6)
+		print(name, len(panels), "pictures")
 
 	def save(self, name, clip=None, sel=None, pad=0, settle=2800):
 		self.g.mouse.move(2, 2)
@@ -168,25 +260,93 @@ def voyage(s):
 	s.mark_el(1, "#orders .voyage", 318, 0); s.mark_el(2, "#orders [data-op=beach]", 322, 0); s.mark_el(3, "#orders [data-op=land]", 322, 0); s.mark(4, 1222, 640)
 	s.save("shore", clip=(0, 20, r["width"], 720))
 
+def ar(kind, f, t, by=0, **more):
+	return {"kind": kind, "from": f, "to": t, "by": by, **more}
+
+# Places on the board that the arrows use
+HANA, KAUPO, HONUA, WAILUKU, LAHAINA = [1243, 490], [1200, 509], [1148, 522], [1144, 475], [1072, 428]
+M2, M3, M4, KAHO = [1136, 398], [1185, 576], [1051, 510], [1086, 551]
+FILL = {"hamakua-maui": 0, "koolau-maui": None}
+
 def steps(s):
-	"""The same two orders, step by step: Kalaniʻōpuʻu's units leave Hāna by waʻa as Kahekili marches in"""
-	s.setup(units={"hana": [1, "alii koa pololu pololu"], "kaupo": [0, "koa pololu pololu"], "honuaula": [0, "pololu"], "wailuku": [0, "alii pololu"]}, owner={"koolau-maui": None, "hamakua-maui": 0}, waa=[[1, "hana", "m3"]], order=[0, 1, 2, 3])
-	s.moku("kaupo"); s.click("#orders [data-act=pick-all]"); s.click('#orders .chip[data-id="hana"]')
-	if s.g.locator("#orders [data-act=path-done]").count(): s.click("#orders [data-act=path-done]")
-	s.submit(); s.waa(0); s.click("#orders [data-act=pick-all]"); s.click("#orders [data-act=waa-launch]"); s.submit(); s.submit(); s.submit()
-	s.click("[data-act=pb-play]")
-	frames = []
-	for i in range(3):
-		s.look(1085, 425, 240)
-		r = s.g.locator("#board").bounding_box()
-		s.g.wait_for_timeout(200)
-		c = {"x": r["x"], "y": r["y"], "width": r["width"], "height": 690}
-		frames.append(Image.open(io.BytesIO(s.g.screenshot(clip=c))).convert("RGB").resize((900, round(900 * 690 / r["width"])), Image.LANCZOS))
-		if i < 2:
-			s.click("[data-act=pb-next]"); s.g.wait_for_timeout(2600)
-	for i, f in enumerate(frames):
-		f.save(f"{OUT}/step{i}.webp", quality=84, method=6)
-	print("steps", [l for l in s.g.evaluate("aam.playback.frames.map(f => f.label + ': ' + f.log.join('; '))")])
+	"the waʻa gets away before the march arrives"
+	s.example("steps", (1085, 425, 240), dict(units={"hana": [1, "alii koa pololu pololu"], "kaupo": [0, "koa pololu pololu"], "honuaula": [0, "pololu"], "wailuku": [0, "alii pololu"]}, owner=FILL, waa=[[1, "hana", "m3"]]),
+		{0: {"land": [["kaupo/all", ["hana"]]]}, 1: {"waa": [[0, [["embark", "hana", "hana/all"], ["launch"]]]]}},
+		[(0, []), (1, [ar("sail", [1262, 500], [1200, 572], 1, bend=-0.25)]), (2, [ar("march", [1204, 520], [1238, 503], 0, bend=-0.3)])])
+
+def raid(s):
+	"launch, sail, land and fight"
+	s.example("raid", (1012, 384, 296), dict(seed=SEEDS["raid"], units={"hana": [1, "alii koa koa maa pololu pololu"], "lahaina": [0, "koa pololu"], "wailuku": [0, "alii pololu"], "honuaula": [0, "pololu"]}, owner={**FILL, "kaupo": 1}, waa=[[1, "hana", "m3"]], order=[1, 0, 2, 3]),
+		{1: {"waa": [[0, [["embark", "hana", "hana/koa koa maa pololu pololu"], ["launch"], ["move", "m4"], ["beach", "lahaina"]]]]}},
+		[(0, []), (1, [ar("sail", [1270, 496], [1200, 574], 1, bend=-0.25)]), (2, [ar("sail", [1172, 580], [1070, 517], 1, bend=-0.2)]), (3, [ar("attack", [1044, 508], [1058, 434], 1, bend=0.2, sea=True)])])
+
+def ferry(s):
+	"march down to the shore, be picked up, and be dropped off, with the waʻa never beaching"
+	s.example("ferry", (1028, 425, 262), dict(units={"hana": [0, "alii koa pololu"], "kaupo": [0, "maa pololu pololu"], "honuaula": [0, "pololu"], "wailuku": [0, "pololu"]}, owner={**FILL, "lahaina": 0}, waa=[[0, "hana", "m3"]]),
+		{0: {"land": [["kaupo/maa pololu pololu", ["honuaula"]]], "waa": [[0, [["embark", "hana", "hana/koa"], ["launch"], ["embark", "honuaula", "kaupo/maa pololu pololu"], ["move", "m4"], ["land", "kahoolawe", "kaupo/pololu pololu"]]]]}},
+		[(2, [ar("sail", [1270, 496], [1200, 574], 0, bend=-0.25, n=1), ar("march", [1196, 518], [1158, 530], 0, bend=0.3, n=2)]),
+		 (3, [ar("board", [1150, 532], [1178, 572], 0, bend=-0.3)]), (4, [ar("sail", [1172, 580], [1070, 517], 0, bend=-0.2)]), (5, [ar("board", [1052, 528], [1080, 556], 0, bend=-0.4)])])
+
+def marchon(s):
+	"land, then march on and attack again"
+	s.example("marchon", (1085, 425, 240), dict(seed=SEEDS["marchon"], mana=[1, 5, 1, 1], units={"kaupo": [0, "pololu pololu"], "hana": [0, "koa"], "honuaula": [0, "pololu"], "wailuku": [0, "alii pololu"]}, owner=FILL, waa=[[1, None, "m3", "alii koa koa maa pololu pololu"]], order=[1, 0, 2, 3]),
+		{1: {"waa": [[0, [["beach", "kaupo"]]]], "land": [["w0/all", ["hana"], "kaupo"]]}},
+		[(0, []), (1, [ar("attack", [1188, 572], [1200, 524], 1, bend=0.25, sea=True)]), (2, [ar("attack", [1206, 520], [1238, 502], 1, bend=-0.35)])])
+
+def twosides(s):
+	"two forces attacking one moku fight one after the other"
+	s.example("twosides", (1085, 425, 240), dict(seed=SEEDS["twosides"], units={"honuaula": [1, "koa koa ihe pololu pololu"], "wailuku": [0, "koa pololu pololu"], "kaupo": [0, "koa maa pololu pololu"], "hana": [0, "alii"], "kahoolawe": [1, "alii"]}, owner=FILL),
+		{0: {"land": [["wailuku/all", ["honuaula"]], ["kaupo/all", ["honuaula"]]]}},
+		[(0, []), (1, [ar("attack", [1126, 474], [1136, 516], 0, bend=-0.3)]), (2, [ar("attack", [1192, 520], [1158, 526], 0, bend=0.35)])])
+
+def gather(s):
+	"an aliʻi with two moves picks up units on the way"
+	s.example("gather", (1030, 392, 240), dict(seed=SEEDS["gather"], mana=[3, 1, 1, 1], units={"lahaina": [0, "alii koa"], "wailuku": [0, "maa pololu pololu pololu"], "honuaula": [1, "koa pololu"], "kaupo": [1, "pololu"]}, owner={**FILL, "hana": 1}),
+		{0: {"land": [["lahaina/all+wailuku/maa pololu pololu", ["wailuku", "honuaula"]]]}},
+		[(0, []), (1, [ar("march", [1078, 432], [1130, 478], 0, bend=0.25)]), (2, [ar("attack", [1128, 476], [1134, 516], 0, bend=-0.3)])])
+
+def prize(s):
+	"marching into an undefended moku takes the waʻa on its beach"
+	s.example("beached", (1105, 440, 200), dict(units={"kaupo": [0, "koa pololu pololu"], "honuaula": [0, "pololu"], "wailuku": [0, "alii"]}, owner={**FILL, "hana": 1}, waa=[[1, "hana", "m3"]]),
+		{0: {"land": [["kaupo/koa pololu", ["hana"]]]}},
+		[(0, []), (1, [ar("march", [1204, 520], [1238, 503], 0, bend=-0.3)])])
+
+def prizesea(s):
+	"a waʻa captured at sea goes on with its captor"
+	s.example("prize", (1010, 374, 312), dict(seed=SEEDS["prize"], units={"lahaina": [0, "alii"], "wailuku": [0, "pololu"], "kahoolawe": [0, "pololu"]}, owner={**FILL, "honuaula": 0, "kaupo": 0, "hana": 1}, waa=[[0, None, "m2", "koa koa maa maa pololu pololu pololu"], [1, None, "m3", "pololu pololu"]]),
+		{0: {"waa": [[0, [["move", "m3"], ["move", "m4"]]]]}},
+		[(0, []), (1, [ar("attack", [1154, 396], [1204, 570], 0, bend=1.25, sea=True)]), (2, [ar("sail", [1172, 580], [1072, 517], 0, bend=-0.2)])])
+
+def where(s):
+	"where units can march: every open border, but not across the cliffs"
+	s.setup(units={"lihue": [3, "alii koa pololu"], "hanalei": [3, "pololu pololu"], "waimea": [1, "pololu"], "koloa": [3, "pololu"]}, owner={"kawaihau": None}, phase={"name": "over", "winner": None})
+	v = (126, 10, 176); s.look(*v)
+	s.g.evaluate(ARROWS, [[ar("march", [240, 70], [230, 55], 3, bend=0.1, ok=True), ar("march", [262, 72], [270, 57], 3, bend=0.1, ok=True), ar("march", [250, 98], [234, 114], 3, bend=0.2, ok=True), ar("attack", [236, 84], [206, 86], 3, bend=0.12), ar("no", [192, 34], [184, 61], 3, bend=0.1)], v[2]])
+	r = s.g.locator("#board").bounding_box()
+	s.save("where", clip=(r["x"], r["y"], r["width"], 600), settle=100)
+
+def consolidate(s):
+	"what is and isn't allowed in consolidation"
+	s.setup(units={"wailuku": [0, "alii koa pololu pololu"], "lahaina": [0, "pololu"], "honuaula": [1, "pololu"], "kaupo": [0, "koa pololu"]}, owner={"hana": 1, "hamakua-maui": 0, "koolau-maui": None}, waa=[[0, None, "m4", "pololu pololu"]], phase={"name": "over", "winner": None})
+	v = (1005, 385, 290); s.look(*v)
+	s.g.evaluate(ARROWS, [[ar("march", [1130, 478], [1084, 440], 0, bend=-0.2, n="1"), ar("march", [1210, 515], [1244, 498], 0, bend=-0.3, n="2"), ar("no", [1120, 478], [1136, 516], 0, bend=-0.25), ar("board", [1058, 526], [1080, 552], 0, bend=-0.35, n="3"), ar("no", [1040, 500], [1014, 448], 0, bend=0.2)], v[2]])
+	r = s.g.locator("#board").bounding_box()
+	s.save("consolidate", clip=(r["x"], r["y"], r["width"], 700), settle=100)
+
+def answers(s):
+	"the three answers to a landing, and withdrawing out to sea"
+	own = {**FILL, "hana": 0}
+	u = {"kaupo": [0, "koa ihe pololu pololu"], "honuaula": [0, "pololu pololu"], "wailuku": [0, "alii"]}
+	blue = [1, None, "m3", "alii koa koa maa pololu pololu pololu"]
+	s.example("answer", (1092, 440, 212), dict(units=u, owner=own, waa=[blue]), {}, [
+		(0, [ar("attack", [1214, 520], [1200, 566], 0, bend=-0.25, n="1"), ar("sail", [1172, 566], [1184, 524], 1, bend=0.3, n="2")]),
+		(0, [ar("attack", [1182, 566], [1198, 524], 1, bend=0.2, sea=True)]),
+		(0, [ar("march", [1188, 520], [1158, 528], 0, bend=0.3, n="1"), ar("sail", [1190, 566], [1204, 524], 1, bend=-0.2, n="2")])])
+	u2 = {"honuaula": [0, "koa pololu pololu"], "wailuku": [0, "alii"], "kaupo": [1, "pololu"]}
+	s.example("escape", (1020, 442, 216), dict(units=u2, owner=own, waa=[blue, [0, "honuaula", "m4"]]), {}, [
+		(0, [ar("board", [1140, 530], [1112, 520], 0, bend=-0.5, n="1"), ar("sail", [1100, 518], [1060, 512], 0, bend=-0.3), ar("sail", [1180, 566], [1162, 530], 1, bend=0.2, n="2")])])
+	s.example("trapped", (1020, 442, 216), dict(units=u2, owner=own, waa=[blue, [0, "honuaula", "m3"]]), {}, [
+		(0, [ar("no", [1142, 528], [1120, 560], 0, bend=0.1), ar("attack", [1186, 566], [1166, 524], 1, bend=0.25, sea=True)])])
 
 def fleet(s):
 	s.setup(mana=[3, 1, 1, 1], units={"hana": [0, "pololu"], "kaupo": [0, "pololu"], "honuaula": [0, "pololu pololu"], "wailuku": [0, "pololu"], "kahoolawe": [1, "pololu"]}, waa=[[0, None, "m3", "alii koa maa"], [0, None, "m3", "pololu pololu pololu pikoi"], [0, "honuaula", "m4"]])
@@ -257,9 +417,10 @@ def ground(s):
 	r = s.g.locator("#board").bounding_box()
 	s.save("ground", clip=(r["x"] + 60, r["y"] + 40, r["width"] - 120, 500), settle=200)
 
-SEEDS = {"land": 11, "landing": 9, "sea": 8, "duel": 3}
-SCENES = {"board": board, "setup": home, "march": march, "odds": odds, "voyage": voyage, "steps": steps, "fleet": fleet, "battle": land_battle, "landing": landing, "sea": sea_battle, "duel": duel, "standing": standing, "makahiki": makahiki, "ground": ground}
+SEEDS = {"land": 11, "landing": 9, "sea": 8, "duel": 3, "raid": 3, "marchon": 3, "twosides": 4, "gather": 3, "prize": 2}
+SCENES = {"board": board, "setup": home, "march": march, "odds": odds, "voyage": voyage, "steps": steps, "raid": raid, "ferry": ferry, "marchon": marchon, "twosides": twosides, "gather": gather, "beached": prize, "prize": prizesea, "where": where, "consolidate": consolidate, "answers": answers, "fleet": fleet, "battle": land_battle, "landing": landing, "sea": sea_battle, "duel": duel, "standing": standing, "makahiki": makahiki, "ground": ground}
 
+SEEDS.update((k, int(v)) for k, v in (a.split("=") for a in sys.argv[1:] if "=" in a))
 os.makedirs(OUT, exist_ok=True)
 with sync_playwright() as p:
 	b = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])

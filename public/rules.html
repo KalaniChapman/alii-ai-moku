@@ -40,6 +40,22 @@ figcaption li::before { content: counter(list-item); position: absolute; left: 0
 .side { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 30px; align-items: start; }
 .side figure { margin: 14px 0; grid-column: 2; grid-row: 1; }
 .side > div { grid-column: 1; grid-row: 1; }
+.ex { margin: 30px 0; padding: 4px 20px 14px; background: #f5eddd; border: 1px solid var(--line); border-radius: 10px; }
+.ex h3 { margin: 14px 0 2px; color: var(--red); }
+.ex h3::before { content: "Example"; display: block; font: 600 12px/1.6 "Noto Sans", sans-serif; color: var(--soft); }
+.grid { display: grid; gap: 16px 14px; align-items: start; }
+.c2 { grid-template-columns: 1fr 1fr; }
+.c3 { grid-template-columns: repeat(3, 1fr); }
+.grid figure { margin: 8px 0 0; }
+.grid figcaption > b:first-child { display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 26px; font-size: 14px; margin: 14px 0 0; padding: 0; list-style: none; }
+.legend li { display: flex; align-items: center; gap: 9px; margin: 0; }
+.legend svg { width: 54px; height: 22px; flex: none; }
+.fall { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 4px; }
+.fall div { width: 54px; padding: 5px 0 3px; text-align: center; font-size: 11px; background: #fff; border: 1.5px solid var(--line); border-radius: 6px; position: relative; }
+.fall img { height: 30px; display: block; margin: 0 auto 2px; }
+.fall .out { border-color: #c8321f; background: #fbe3dd; }
+.fall .out::after { content: "✕"; position: absolute; right: 4px; top: 0; color: #c8321f; font-weight: 700; font-size: 14px; }
 .two, .three { display: grid; gap: 14px; align-items: start; }
 .two { grid-template-columns: 1fr 1fr; }
 .three { grid-template-columns: repeat(3, 1fr); }
@@ -59,6 +75,8 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	.side { display: block; }
 	.side figure { max-width: 360px; }
 	figcaption ol { grid-template-columns: 1fr; }
+	.grid.c2, .grid.c3, .two, .three { grid-template-columns: 1fr; }
+	.ex { padding: 2px 14px 10px; }
 	.scroll { overflow-x: auto; }
 }
 @media print {
@@ -81,6 +99,10 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	.side table { width: auto; }
 	.wide img { max-height: 88mm; width: auto; max-width: 100%; }
 	.two { width: 88%; }
+	.ex { padding: 2px 14px 8px; margin: 16px 0; }
+	.ex, .grid figure { break-inside: avoid; }
+	.c2 { width: 92%; }
+	.grid figcaption { font-size: 9.5pt; line-height: 1.4; }
 	#battle, #standing, #hiring { break-before: page; }
 	img[src*=ground] { max-height: 70mm; }
 	.noprint { display: none; }
@@ -203,7 +225,10 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <p><b>Changing your mind.</b> You can take back your orders and change them until the last player has submitted.</p>
 
 <h2 id="land">Moving by land</h2>
+<div class="key"><p><b>Reading the examples.</b> Each picture shows the board <b>after</b> that step, with arrows for how the pieces got there. Arrows are in the player’s colour.</p>
+<ul class="legend"><li><svg viewBox="0 0 54 22" aria-hidden="true"><path d="M4 11H40" stroke="#22201c" stroke-width="4.5" stroke-linecap="round"  fill="none"/><path d="M52 11 38 4v14z" fill="#22201c"/></svg> marching</li><li><svg viewBox="0 0 54 22" aria-hidden="true"><path d="M4 11H40" stroke="#22201c" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="9 6" fill="none"/><path d="M52 11 38 4v14z" fill="#22201c"/></svg> by waʻa</li><li><svg viewBox="0 0 54 22" aria-hidden="true"><path d="M4 11H40" stroke="#22201c" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="0.1 6" fill="none"/><path d="M52 11 38 4v14z" fill="#22201c"/></svg> getting on or off a waʻa</li><li><svg viewBox="0 0 22 22" style="width:22px" aria-hidden="true"><circle cx="11" cy="11" r="10" fill="#c8321f"/><text x="11" y="15.5" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">⚔</text></svg> an attack</li><li><svg viewBox="0 0 22 22" style="width:22px" aria-hidden="true"><circle cx="11" cy="11" r="10" fill="#c8321f"/><text x="11" y="15.5" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">✕</text></svg> not allowed</li></ul></div>
 <p>Each unit may march <b>one moku</b> per Kauwela, into a neighbouring moku. Units with the aliʻi may go further (see <a href="#command">the aliʻi’s command</a>).</p>
+<figure class="wide"><img src="rules/where.webp" alt="Arrows from Līhuʻe to its four neighbours, and a crossed-out arrow over the cliffs between Hanalei and Waimea" /><figcaption>Where Kāʻeokūlani’s units in Līhuʻe can march: into his own Hanalei and Kōloa, into empty Kawaihau (which he’d take), or into Waimea, where an enemy means a battle. The units in Hanalei <b>can’t</b> march to Waimea, because of the cliffs.</figcaption></figure>
 <figure class="wide"><img src="rules/march.webp" alt="The orders window for Wailuku beside the map, with places to march highlighted" /><figcaption>Ordering a march from Wailuku. Click a moku to open its window.<ol>
 	<li>Units <b>staying.</b> Click one to send it across.</li>
 	<li>Units <b>moving.</b></li>
@@ -248,6 +273,23 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li>Beaching or putting units ashore where enemy units are is <a href="#landings">a landing</a>. An empty waʻa won’t beach there.</li>
 </ul>
 
+<section class="ex"><h3>A raid by sea</h3>
+<p>Kalaniʻōpuʻu (blue) sends five units from Hāna to attack Lāhainā. He gives the whole voyage as one set of orders: <b>launch, sail to M4, beach at Lāhainā.</b></p>
+<div class="grid c2">
+	<figure><img src="rules/raid-1.webp" alt="Blue units and a waʻa in Hāna" /><figcaption><b>Before</b>The aliʻi will stay to hold Hāna. The other five are going.</figcaption></figure>
+	<figure><img src="rules/raid-2.webp" alt="The waʻa has launched into M3 with five units" /><figcaption><b>Step 1: launch</b>The five board as part of the launch. The waʻa is now in M3, the sea zone its beach faces. <i>1 action used.</i></figcaption></figure>
+	<figure><img src="rules/raid-3.webp" alt="The waʻa has sailed to M4" /><figcaption><b>Step 2: sail</b>From M3 to M4. <i>1 of 2 sea zones sailed, and no action.</i></figcaption></figure>
+	<figure><img src="rules/raid-4.webp" alt="Blue units have taken Lāhainā, with the waʻa on its beach" /><figcaption><b>Step 3: beach</b>Red units hold Lāhainā, so everyone aboard lands and fights. They win and take it, for the loss of one pololū. <i>2 actions used.</i></figcaption></figure>
+</div></section>
+<section class="ex"><h3>A pick-up without stopping</h3>
+<p>Kahekili (red) wants to take Kahoʻolawe with units from Kaupō, which has no waʻa. A waʻa can take units aboard straight from the shore, so it never needs to beach. His orders are a march from Kaupō to Honuaʻula, and for the waʻa: <b>launch, take aboard at Honuaʻula, sail to M4, put ashore at Kahoʻolawe.</b></p>
+<div class="grid c2">
+	<figure><img src="rules/ferry-1.webp" alt="The waʻa launches from Hāna while three units march from Kaupō to Honuaʻula" /><figcaption><b>Step 1</b>The waʻa launches (1), then the units march down to Honuaʻula (2). They have to be there <b>before</b> the step in which the waʻa picks them up.</figcaption></figure>
+	<figure><img src="rules/ferry-2.webp" alt="Three units board the waʻa from Honuaʻula" /><figcaption><b>Step 2: take aboard</b>The three units board from Honuaʻula, which borders M3. Now four are aboard.</figcaption></figure>
+	<figure><img src="rules/ferry-3.webp" alt="The waʻa sails to M4" /><figcaption><b>Step 3: sail</b>On to M4.</figcaption></figure>
+	<figure><img src="rules/ferry-4.webp" alt="Two pololū land on Kahoʻolawe while the waʻa stays at sea" /><figcaption><b>Step 4: put ashore</b>Two pololū land and take Kahoʻolawe. The other two stay aboard. <i>All 3 actions used: launch, take aboard, put ashore.</i></figcaption></figure>
+</div></section>
+
 <h2 id="steps">Who gets there first</h2>
 <p>The Kauwela plays out in steps. In each step:</p>
 <ol>
@@ -256,9 +298,9 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 </ol>
 <div class="key"><p><b>In each step, all waʻa act before any land force moves.</b> Turn order applies separately to each: first among the waʻa, then among the land forces.</p></div>
 <div class="three">
-	<figure><img src="rules/step0.webp" alt="Blue units and a waʻa in Hāna, with red units next door in Kaupō" /><figcaption><b>Before step 1</b>Kahekili (red), who is first in turn order, has ordered a march from Kaupō into Hāna. Kalaniʻōpuʻu (blue) has ordered his waʻa to launch with everyone in Hāna.</figcaption></figure>
-	<figure><img src="rules/step1.webp" alt="The blue waʻa is now at sea with four units aboard" /><figcaption><b>Step 1, waʻa</b>The waʻa launches first, even though Kahekili is ahead in turn order.</figcaption></figure>
-	<figure><img src="rules/step2.webp" alt="The red units are now in Hāna" /><figcaption><b>Step 1, land forces</b>Kahekili marches in and takes Hāna without a fight.</figcaption></figure>
+	<figure><img src="rules/steps-1.webp" alt="Blue units and a waʻa in Hāna, with red units next door in Kaupō" /><figcaption><b>Before step 1</b>Kahekili (red), who is first in turn order, has ordered a march from Kaupō into Hāna. Kalaniʻōpuʻu (blue) has ordered his waʻa to launch with everyone in Hāna.</figcaption></figure>
+	<figure><img src="rules/steps-2.webp" alt="The blue waʻa is now at sea with four units aboard" /><figcaption><b>Step 1, waʻa</b>The waʻa launches first, even though Kahekili is ahead in turn order.</figcaption></figure>
+	<figure><img src="rules/steps-3.webp" alt="The red units are now in Hāna" /><figcaption><b>Step 1, land forces</b>Kahekili marches in and takes Hāna without a fight.</figcaption></figure>
 </div>
 <p>If Kalaniʻōpuʻu had left even one unit behind, it would have fought alone.</p>
 <p>The more a waʻa does, the later it arrives. Launching, sailing two zones and beaching takes four steps, while a march next door happens in step 1. By the time your waʻa lands, things ashore may have changed.</p>
@@ -271,6 +313,13 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li>Units with no attacks left can still move through friendly or empty ground.</li>
 	<li>Defending never uses an attack.</li>
 </ul>
+<section class="ex"><h3>Attacking from two sides</h3>
+<p>Kahekili (red) sends two forces into Honuaʻula in the same step. They <b>don’t join up.</b> Each fights its own battle, one after the other.</p>
+<div class="grid c3">
+	<figure><img src="rules/twosides-1.webp" alt="Blue units in Honuaʻula between red forces in Wailuku and Kaupō" /><figcaption><b>Before</b>Five units hold Honuaʻula. Three will attack from Wailuku, and four from Kaupō.</figcaption></figure>
+	<figure><img src="rules/twosides-2.webp" alt="The attack from Wailuku has failed" /><figcaption><b>The first attack</b>The three from Wailuku arrive first and are wiped out, but two pololū fall with them.</figcaption></figure>
+	<figure><img src="rules/twosides-3.webp" alt="The attack from Kaupō has taken Honuaʻula" /><figcaption><b>The second attack</b>The four from Kaupō then fight the three who are left, and win.</figcaption></figure>
+</div><p>To fight as one force, units have to start in the same moku, or be gathered up by the aliʻi on the way.</p></section>
 <div class="key"><p><b>In the first round, no one may attack an aliʻi’s force:</b> a moku with an aliʻi in it, or a fleet at sea with an aliʻi aboard. The aliʻi’s own force may still attack others.</p></div>
 
 <h2 id="command">The aliʻi’s command</h2>
@@ -284,6 +333,13 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <tr data-mana="10"><td>10 or more</td><td class="n">3</td><td class="n">3</td><td class="n">6</td><td class="n">7</td></tr>
 </table></div>
 <p>Don’t add moves and attacks together. At mana 5 your aliʻi’s force has 2 land moves, and either or both can be attacks. It can’t go 4 moku. The bonuses follow your mana as it is now, and you lose them if it drops.</p>
+<section class="ex"><h3>Gathering units on the way</h3>
+<p>At mana 3, an aliʻi’s force has 2 land moves. Kahekili marches from Lāhainā through Wailuku to attack Honuaʻula.</p>
+<div class="grid c3">
+	<figure><img src="rules/gather-1.webp" alt="The red aliʻi and a koa in Lāhainā, and more red units in Wailuku" /><figcaption><b>Before</b>The aliʻi and a koa are in Lāhainā. A maʻa and three pololū are in Wailuku.</figcaption></figure>
+	<figure><img src="rules/gather-2.webp" alt="The aliʻi and koa have reached Wailuku" /><figcaption><b>Step 1</b>The aliʻi and koa march to Wailuku. The maʻa and two pololū have orders to join them.</figcaption></figure>
+	<figure><img src="rules/gather-3.webp" alt="The combined force has taken Honuaʻula" /><figcaption><b>Step 2</b>All five attack Honuaʻula together, as one force, and take it. One pololū stayed behind in Wailuku.</figcaption></figure>
+</div></section>
 <h3>The aliʻi’s fleet</h3>
 <p>At sea the bonuses go to the aliʻi’s fleet: the waʻa carrying the aliʻi, and every waʻa of yours that joins it. A waʻa joins when it’s at sea in the same zone as the aliʻi’s waʻa, or beached with it on the same beach. It then stays in the fleet until the Kauwela ends. What it did before joining still counts towards its limits.</p>
 <figure class="wide"><img src="rules/fleet.webp" alt="Two red waʻa at sea in M3 and a third beached at Honuaʻula" /><figcaption>Kahekili’s waʻa, at mana 3.<ol>
@@ -303,7 +359,14 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li>Your <b>casualty order</b> decides which of your units fall first. You set it in your standing orders.</li>
 	<li>If the attackers win, they move in and take the moku, <b>along with any enemy waʻa beached there.</b></li>
 </ul>
-<p>Taking a moku with no one in it isn’t a battle. The moku becomes yours, but waʻa beached there still belong to the enemy.</p>
+<p>Entering a moku with no one in it isn’t a battle, but you still take the moku, <b>and any enemy waʻa beached there.</b> You can’t give orders to a captured waʻa until the next Kauwela.</p>
+<section class="ex"><h3>An undefended waʻa</h3>
+<p>Kalaniʻōpuʻu (blue) has left Hāna empty, with a waʻa on the beach.</p>
+<div class="grid c2">
+	<figure><img src="rules/beached-1.webp" alt="Hāna is blue and empty, with a blue waʻa on its beach" /><figcaption><b>Before</b>Kahekili (red) orders two units from Kaupō to Hāna.</figcaption></figure>
+	<figure><img src="rules/beached-2.webp" alt="Hāna and the waʻa are now red" /><figcaption><b>After</b>Hāna is his, and so is the waʻa. For mana, it counts as a waʻa captured.</figcaption></figure>
+</div><p>Before you leave a moku empty, launch your waʻa or scuttle it. Waʻa act before land forces in each step, so a waʻa that launches in step 1 gets away.</p></section>
+
 
 <h2 id="landings">Landings</h2>
 <p>Coming ashore where enemy units hold the moku is hard. A landing uses a waʻa action, and one attack for everyone landing. The defenders choose beforehand, in their standing orders, how they’ll meet it:</p>
@@ -311,10 +374,17 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<p><b>Free attack</b> (unless you choose otherwise). The defenders fight one full round, missile and melee, before the invaders can strike back. Then the battle goes on as normal. If the defenders’ aliʻi takes part, it costs that player 1 mana: an honourable aliʻi lets the enemy land.</p>
 	<p><b>Hold and fight.</b> There is no free round.</p>
 	<p><b>Withdraw.</b> All the defenders leave before the landing, and no one strikes. They go to the moku you named in your orders. If you didn’t name one, or it isn’t open to them, they go to the neighbouring moku of yours with the most units, or else to an empty neighbour. You can also send them out to sea, if you have a big enough waʻa on a <b>different</b> beach of that moku. No mana is won or lost.</p>
-	<p>If the defenders withdraw by land, the invaders take any waʻa left on the beach.</p>
+	<p>Whichever way the defenders go, the invaders take any waʻa left on the beach.</p>
 	<p><b>Marching on.</b> A force that wins ashore, or lands unopposed, can march on in the same Kauwela if it has the land moves, and the attacks if it meets more enemies.</p>
 	<p><b>If the landing fails,</b> the empty waʻa stays at sea and is still yours.</p>
 </div></div>
+<section class="ex"><h3>Landing, then attacking again</h3>
+<p>At mana 5, an aliʻi’s force has 2 land moves and 2 attacks. Kalaniʻōpuʻu (blue) uses both attacks in one step.</p>
+<div class="grid c3">
+	<figure><img src="rules/marchon-1.webp" alt="A blue waʻa with six units in M3, off Kaupō" /><figcaption><b>Before</b>Six units are aboard in M3. The orders are to beach at Kaupō, then march on to Hāna.</figcaption></figure>
+	<figure><img src="rules/marchon-2.webp" alt="Blue units have taken Kaupō" /><figcaption><b>Step 1, waʻa</b>They beach at Kaupō, fight and win. <i>The first attack. No land move used.</i></figcaption></figure>
+	<figure><img src="rules/marchon-3.webp" alt="Blue units have taken Hāna" /><figcaption><b>Step 1, land forces</b>Already ashore, they march on and take Hāna too. <i>The second attack, and 1 land move.</i></figcaption></figure>
+</div><p>At mana 4 or below, they could have marched on only into a friendly or empty moku.</p></section>
 <div class="key"><p>Bring numbers. Against a prepared defender, you need about one and a half times their force for an even chance.</p></div>
 
 <h2 id="seabattle">Battles at sea</h2>
@@ -331,8 +401,16 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<p>It lasts up to <b>3 rounds</b>, and no one can flee. In each round every unit aboard shoots once, using its “at sea” number, and each hit kills. If both sides still have units after 3 rounds, no one has won or lost.</p>
 	<p>A battle at sea doesn’t use a waʻa action.</p>
 	<h3>Empty waʻa</h3>
-	<p>When one side has no units left, the winner rolls for each of the loser’s waʻa. On 4+ it’s captured, if the winner has a spare unit to crew it. Otherwise it’s lost at sea. A captured waʻa can’t take orders until the next Kauwela.</p>
+	<p>When one side has no units left, the winner rolls for each of the loser’s waʻa. On 4+ it’s captured, if the winner has a spare unit to crew it. Otherwise it’s lost at sea. A captured waʻa <b>goes on with the waʻa that took it</b> for the rest of the Kauwela, and beaches and launches with it. You can give it orders of its own from the next Kauwela.</p>
 </div></div>
+
+<section class="ex"><h3>A waʻa captured at sea</h3>
+<p>Kahekili’s waʻa (red) has orders to sail from M2 to M3, and on to M4.</p>
+<div class="grid c3">
+	<figure><img src="rules/prize-1.webp" alt="A red waʻa in M2 and a blue waʻa in M3" /><figcaption><b>Before</b>Kalaniʻōpuʻu’s waʻa (blue) is in M3, with two pololū aboard.</figcaption></figure>
+	<figure><img src="rules/prize-2.webp" alt="Two red waʻa are now in M3" /><figcaption><b>Step 1</b>They meet in M3 and fight. The two pololū fall, and Kahekili captures the empty waʻa.</figcaption></figure>
+	<figure><img src="rules/prize-3.webp" alt="Both red waʻa are in M4" /><figcaption><b>Step 2</b>Kahekili’s waʻa sails on to M4, and the captured waʻa goes with it.</figcaption></figure>
+</div><p>If the winner has several waʻa there, the captured one goes with the waʻa that had just arrived. If the waʻa already there won, it goes with the one carrying the most units.</p></section>
 
 <h2 id="duel">Single combat</h2>
 <p>Champions can settle a large land battle or landing, instead of the armies. It’s offered once, before the fighting, and only if:</p>
@@ -381,6 +459,34 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<p>You can also set one moku’s answer to a landing, and where its units withdraw to, in that moku’s window. You can set one waʻa’s stance in its window.</p>
 </div></div>
 
+<section class="ex"><h3>One landing, three answers</h3>
+<p>Kalaniʻōpuʻu (blue) lands seven units at Kaupō, where Kahekili (red) has a koa, an ihe and two pololū. What happens depends on the order Kahekili gave beforehand. Here the arrows show what <b>will</b> happen, and the numbers show the order.</p>
+<div class="grid c3">
+	<figure><img src="rules/answer-1.webp" alt="The defenders strike first, then the invaders land" /><figcaption><b>Free attack</b>The four defenders fight a full round first (1). Only then can the invaders who are left strike back (2). <i>Best when you mean to hold.</i></figcaption></figure>
+	<figure><img src="rules/answer-2.webp" alt="Both sides fight at once" /><figcaption><b>Hold and fight</b>Both sides strike from the first round. <i>For when your aliʻi is there and you don’t want to lose 1 mana.</i></figcaption></figure>
+	<figure><img src="rules/answer-3.webp" alt="The defenders withdraw to Honuaʻula before the landing" /><figcaption><b>Withdraw</b>The defenders march to Honuaʻula before the landing (1). The invaders take Kaupō without a fight (2). <i>Saves units you’d only lose.</i></figcaption></figure>
+</div></section>
+<section class="ex"><h3>Withdrawing out to sea</h3>
+<p>Kahekili has told his units in Honuaʻula to withdraw to their waʻa if enemies land.</p>
+<div class="grid c2">
+	<figure><img src="rules/escape-1.webp" alt="The red units board a waʻa on the M4 beach and sail, while the enemy lands from M3" /><figcaption><b>This works</b>His waʻa is on the beach facing M4. His units board and put out to sea (1), and then the enemy lands from M3 (2).</figcaption></figure>
+	<figure><img src="rules/trapped-1.webp" alt="The red waʻa is on the same beach the enemy is landing on" /><figcaption><b>This doesn’t</b>His waʻa is on the M3 beach, <b>where the enemy is landing.</b> His units can’t use it. They withdraw to Wailuku instead, and lose the waʻa.</figcaption></figure>
+</div></section>
+<section class="ex"><h3>When waʻa meet at sea</h3>
+<p>Find your stance on the left, and theirs across the top. “Engage only if stronger” counts as engage if your fleet there can expect more hits in a round than theirs, and as avoid if not.</p>
+<div class="scroll"><table>
+<tr><th></th><th>They engage</th><th>They avoid</th></tr>
+<tr><td><b>You engage</b></td><td>A battle.</td><td>They have a 50% chance to slip away. If they don’t, there’s a battle.</td></tr>
+<tr><td><b>You avoid</b></td><td>You have a 50% chance to slip away. If you don’t, there’s a battle.</td><td>You pass each other.</td></tr>
+</table></div></section>
+<section class="ex"><h3>Who falls first</h3>
+<p>Your force has one of each of these units, and takes <b>three hits</b>. The first three in your casualty order fall.</p>
+<p><b>The usual order.</b> You lose the cheapest units, and keep your koa and maʻa.</p>
+<div class="fall"><div class=out><img src="units/pololu.png" alt="" />Pololū</div><div class=out><img src="units/pikoi.png" alt="" />Pīkoi</div><div class=out><img src="units/ihe.png" alt="" />Ihe</div><div><img src="units/koa.png" alt="" />Koa</div><div><img src="units/maa.png" alt="" />Maʻa</div><div><img src="units/alii.png" alt="" />Aliʻi</div></div>
+<p><b>Ihe moved to the end, just before the aliʻi.</b> You keep the ihe to shoot again next round, and lose the koa in its place.</p>
+<div class="fall"><div class=out><img src="units/pololu.png" alt="" />Pololū</div><div class=out><img src="units/pikoi.png" alt="" />Pīkoi</div><div class=out><img src="units/koa.png" alt="" />Koa</div><div><img src="units/maa.png" alt="" />Maʻa</div><div><img src="units/ihe.png" alt="" />Ihe</div><div><img src="units/alii.png" alt="" />Aliʻi</div></div>
+<p>Keep your aliʻi last unless you have a very good reason: losing your aliʻi in battle costs 3 mana, and a new one starts again at 0.</p></section>
+
 <h2 id="consolidation">Consolidation</h2>
 <p>The Kauwela closes with one short move for everyone, ordered together once the fighting is over.</p>
 <ul>
@@ -390,6 +496,12 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li>Waʻa go first, then land forces, in turn order.</li>
 	<li><b>There is no fighting.</b> You can enter your own moku, an empty one, or an enemy moku with no units in it. If another player’s units get there before yours, your move is blocked.</li>
 </ul>
+
+<figure class="wide"><img src="rules/consolidate.webp" alt="Three moves that are allowed in consolidation and two that aren't" /><figcaption>What Kahekili (red) can do in consolidation. Hāna is an enemy moku with no one in it.<ol>
+	<li><b>March into his own moku:</b> Wailuku to Lāhainā.</li>
+	<li><b>March into an enemy moku that’s empty,</b> and take it, with any waʻa there: Kaupō to Hāna.</li>
+	<li><b>Put units ashore</b> on empty Kahoʻolawe, and take it.</li>
+</ol>The crossed-out moves aren’t allowed: marching into Honuaʻula, where enemy units are, and sailing to another sea zone.</figcaption></figure>
 
 <h2 id="mana">Makahiki: mana</h2>
 <p>Mana is your aliʻi’s personal and spiritual power, and their authority as a chief. At each Makahiki, everything that happened in the round is added up into one change.</p>
@@ -465,7 +577,10 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li><b>Beaching puts everyone ashore</b> and takes an empty moku, as one action. No one stays aboard a waʻa on a beach.</li>
 	<li><b>Boarding a beached waʻa is part of launching.</b></li>
 	<li><b>Ranked lists</b> are now a way to share out the moku.</li>
-	<li>Made clearer: in each step all waʻa act before any land force; taking an empty moku doesn’t capture the waʻa beached there; units put ashore in consolidation can’t also march.</li>
+	<li><b>Taking an undefended moku captures the waʻa beached there.</b></li>
+	<li><b>A waʻa captured at sea goes on with the waʻa that took it,</b> and isn’t left behind.</li>
+	<li>Worked examples, with pictures.</li>
+	<li>Made clearer: in each step all waʻa act before any land force; units put ashore in consolidation can’t also march.</li>
 </ul>
 <h3>Since version 4.2 (the board game)</h3>
 <ul>

@@ -96,7 +96,7 @@ function runConsolidation(state: GameState, orders: Record<PlayerId, KauwelaOrde
 				}
 				for (const u of movers) u.location = { at: "moku", moku: to };
 				log(state, `${name} moves ${movers.length} unit${movers.length > 1 ? "s" : ""} from ${moku(from).name} to ${moku(to).name}`, LAND_STEP);
-				takeMoku(state, to, pid, LAND_STEP);
+				takeMoku(state, to, pid, LAND_STEP, ctx);
 			} finally {
 				mark(LAND_STEP, pid);
 			}

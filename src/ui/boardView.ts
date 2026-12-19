@@ -307,6 +307,8 @@ function unitLayer(state: GameState, players: Map<number, Player>, opts: BoardVi
 			if (planned) icon.classList.add("planned");
 			stack.appendChild(icon);
 		});
+		// the counts go on top, so the next icon along doesn't cover them
+		stack.append(...stack.querySelectorAll(".unit:not(.planned) > .count"));
 		// Clicking a stack is the same as clicking its moku
 		if (opts.onRegionClick) stack.addEventListener("click", () => opts.onRegionClick!(mokuId));
 		layer.appendChild(stack);
@@ -337,6 +339,7 @@ function waaLayer(state: GameState, players: Map<number, Player>, opts: BoardVie
 		}
 		layer.appendChild(g);
 	}
+	layer.append(...layer.querySelectorAll(".unit:not(.planned) > .count")); // on top, clear of the next waʻa along
 	return layer;
 }
 

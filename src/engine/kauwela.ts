@@ -23,7 +23,7 @@
 // but the attack (it is defending aggressively).
 
 import { hasBeach, isAdjacent, landNeighbours, moku, region, sea } from "./board";
-import { attackMoku, navalContact } from "./battles";
+import { attackMoku, captureBeached, navalContact } from "./battles";
 import { leaderlessDefections } from "./mana";
 import { aliiAttackCount, WAA_STATS } from "./rules";
 import type { AttackGate } from "./battles";
@@ -132,6 +132,7 @@ function gateFor(state: GameState, ctx: Ctx): AttackGate {
 	return {
 		canInitiate: (fleet: Waa[], units: Unit[]) => canAttack(ctx, units, attackAllowance(state, units, fleet, ctx.fleet)),
 		spend: (units: Unit[]) => spendAttack(ctx, units),
+		captured: (w: Waa, by: Waa) => void ctx.following.set(w.id, by.id),
 	};
 }
 
@@ -151,6 +152,8 @@ export interface Ctx {
 	attacksUsed: Map<UnitId, number>; // attacks started by each unit this Kauwela
 	fleet: Set<WaaId>; // waʻa in the aliʻi's fleet this Kauwela
 	aliiAshoreFrom: Set<WaaId>; // beached waʻa the aliʻi came ashore from this Kauwela
+	following: Map<WaaId, WaaId>; // waʻa captured at sea this Kauwela, and the waʻa each goes on with
+	captured: Set<WaaId>; // waʻa that changed hands this Kauwela: they take no orders until the next
 	halted: Set<LandMove>; // land moves stopped by contact
 	inland: Map<LandMove, number>; // a march after a landing: moku of the path done so far
 	battles: RegionId[]; // where fighting happened since the last replay frame
@@ -170,9 +173,24 @@ function enemyUnitsIn(state: GameState, mokuId: string, player: PlayerId) {
 	return unitsInMoku(state, mokuId).filter((u) => u.owner !== player);
 }
 
-export function takeMoku(state: GameState, mokuId: string, player: PlayerId, step: string): void {
+// Waʻa captured at sea that go where this one goes
+function followers(state: GameState, w: Waa, ctx: Ctx): Waa[] {
+	return [...ctx.following].filter(([, lead]) => lead === w.id).map(([id]) => state.waa[id]).filter((f) => f && f.owner === w.owner && f.position.state === "sea");
+}
+
+const withPrizes = (prizes: Waa[]) => (prizes.length ? `, with the captured ${prizes.map((f) => f.name).join(" and ")}` : "");
+
+// A force has entered a moku no one is defending (any longer): it takes the moku, and any
+// enemy waʻa beached there. (Planning previews leave the waʻa alone: captured waʻa take no
+// orders until the next Kauwela.)
+export function takeMoku(state: GameState, mokuId: string, player: PlayerId, step: string, ctx: Ctx): void {
 	const prev = state.owner[mokuId];
-	if (prev === player) return;
+	if (prev !== player) changeHands(state, mokuId, player, step);
+	if (!ctx.strict) captureBeached(state, mokuId, player, step);
+}
+
+function changeHands(state: GameState, mokuId: string, player: PlayerId, step: string): void {
+	const prev = state.owner[mokuId];
 	const from = prev === null ? "" : ` from ${state.players[prev].name}`;
 	log(state, `${state.players[player].name} takes ${moku(mokuId).name}${from}`, step);
 	const at = state.log.length;
@@ -192,9 +210,14 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 	switch (action.type) {
 		case "launch": {
 			if (w.position.state !== "beached") return fail(ctx, state, `${who} is already at sea`, step);
-			w.position = { state: "sea", sea: w.position.sea };
+			const at = w.position;
+			w.position = { state: "sea", sea: at.sea };
 			ctx.aliiAshoreFrom.delete(w.id);
-			log(state, `${who} launches into ${sea(w.position.sea).name}`, step);
+			// waʻa captured at sea that beached with it put out with it again
+			const prizes = [...ctx.following].filter(([, lead]) => lead === w.id).map(([id]) => state.waa[id])
+				.filter((f) => f && f.owner === pid && f.position.state === "beached" && f.position.moku === at.moku && f.position.sea === at.sea);
+			for (const x of prizes) x.position = { state: "sea", sea: at.sea };
+			log(state, `${who} launches into ${sea(at.sea).name}${withPrizes(prizes)}`, step);
 			if (!ctx.strict && !ctx.noCombat) navalContact(state, w, step, ctx.battles, ctx.reports, gateFor(state, ctx));
 			return;
 		}
@@ -208,8 +231,9 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			const range = waaRange(state, w, ctx.fleet);
 			if (used >= range) return fail(ctx, state, `${who} has used all ${range} of its moves`, step);
 			ctx.movesUsed.set(w.id, used + 1);
-			w.position = { state: "sea", sea: action.to };
-			log(state, `${who} sails into ${to.name}`, step);
+			const prizes = followers(state, w, ctx);
+			for (const x of [w, ...prizes]) x.position = { state: "sea", sea: action.to };
+			log(state, `${who} sails into ${to.name}${withPrizes(prizes)}`, step);
 			if (!ctx.strict) navalContact(state, w, step, ctx.battles, ctx.reports, gateFor(state, ctx));
 			return;
 		}
@@ -220,6 +244,10 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			}
 			const seaId = w.position.sea;
 			const aboard = unitsOnWaa(state, w.id);
+			const prizes = followers(state, w, ctx);
+			const ashore = () => {
+				for (const x of [w, ...prizes]) if (state.waa[x.id]) x.position = { state: "beached", moku: action.moku, sea: seaId };
+			};
 			// Beaching where enemy units hold the shore is a landing in force: everyone aboard
 			// comes ashore and fights (the defenders get their free attack, as with any landing)
 			if (enemyUnitsIn(state, action.moku, pid).length > 0) {
@@ -249,23 +277,23 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 				log(state, `${who} beaches at ${moku(action.moku).name}, held by the enemy: everyone aboard lands`, step);
 				const end = attackMoku(state, aboard, action.moku, { kind: "waa", waa: w.id, sea: seaId }, step, ctx.battles, ctx.reports);
 				if (end !== "won" || !state.waa[w.id]) return; // the waʻa stays at sea with any survivors
-				w.position = { state: "beached", moku: action.moku, sea: seaId };
+				ashore();
 				for (const u of aboard) if (state.units[u.id]) ctx.cameBySea.add(u.id);
-				takeMoku(state, action.moku, pid, step);
+				takeMoku(state, action.moku, pid, step, ctx);
 				return;
 			}
 			// On a friendly or empty shore everyone aboard comes ashore as part of beaching, and
 			// the moku is theirs. An empty waʻa takes nothing.
-			w.position = { state: "beached", moku: action.moku, sea: seaId };
+			ashore();
 			const landed = aboard.length ? `, putting ${aboard.length} unit${aboard.length > 1 ? "s" : ""} ashore` : "";
-			log(state, `${who} beaches at ${moku(action.moku).name}${landed}`, step);
+			log(state, `${who} beaches at ${moku(action.moku).name}${landed}${withPrizes(prizes)}`, step);
 			if (!aboard.length) return;
 			if (aboard.some((u) => u.type === "alii" && u.owner === pid)) ctx.aliiAshoreFrom.add(w.id);
 			for (const u of aboard) {
 				u.location = { at: "moku", moku: action.moku };
 				ctx.cameBySea.add(u.id);
 			}
-			takeMoku(state, action.moku, pid, step);
+			takeMoku(state, action.moku, pid, step, ctx);
 			return;
 		}
 		case "embark": {
@@ -312,7 +340,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 				const end = attackMoku(state, units, action.moku, { kind: "waa", waa: w.id, sea: seaId }, step, ctx.battles, ctx.reports);
 				if (end !== "won") return; // survivors (if any) are still aboard
 				for (const u of units) if (state.units[u.id]) ctx.cameBySea.add(u.id);
-				takeMoku(state, action.moku, pid, step);
+				takeMoku(state, action.moku, pid, step, ctx);
 				return;
 			}
 			for (const u of units) {
@@ -320,7 +348,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 				ctx.cameBySea.add(u.id);
 			}
 			log(state, `${who} lands ${units.length} unit${units.length > 1 ? "s" : ""} at ${moku(action.moku).name}`, step);
-			takeMoku(state, action.moku, pid, step);
+			takeMoku(state, action.moku, pid, step, ctx);
 			return;
 		}
 		case "scuttle": {
@@ -391,12 +419,12 @@ function marchOne(state: GameState, pid: PlayerId, units: Unit[], here: RegionId
 		spendAttack(ctx, units);
 		const end = attackMoku(state, units, target, { kind: "moku", moku: here }, step, ctx.battles, ctx.reports);
 		if (end !== "won") return false;
-		takeMoku(state, target, pid, step);
+		takeMoku(state, target, pid, step, ctx);
 		return true;
 	}
 	for (const u of units) u.location = { at: "moku", moku: target };
 	log(state, `${name} ${how} ${units.length} unit${units.length > 1 ? "s" : ""} from ${moku(here).name} to ${moku(target).name}`, step);
-	takeMoku(state, target, pid, step);
+	takeMoku(state, target, pid, step, ctx);
 	return true;
 }
 
@@ -478,7 +506,7 @@ function doLandStep(state: GameState, pid: PlayerId, move: LandMove, k: number, 
 }
 
 export function newCtx(strict: boolean): Ctx {
-	return { strict, errors: [], movesUsed: new Map(), actionsUsed: new Map(), cameBySea: new Set(), landMovesUsed: new Map(), attacksUsed: new Map(), fleet: new Set(), aliiAshoreFrom: new Set(), halted: new Set(), inland: new Map(), battles: [], reports: [] };
+	return { strict, errors: [], movesUsed: new Map(), actionsUsed: new Map(), cameBySea: new Set(), landMovesUsed: new Map(), attacksUsed: new Map(), fleet: new Set(), aliiAshoreFrom: new Set(), following: new Map(), captured: new Set(), halted: new Set(), inland: new Map(), battles: [], reports: [] };
 }
 
 // Snapshot of where everything is, for replaying a resolution one move at a time
@@ -517,11 +545,16 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 	const landSteps = Math.max(0, ...order.flatMap((pid) => (orders[pid]?.land ?? []).map((m) => m.path.length + (m.fromLanding ? navalStepsOf(m) : 0))));
 	const steps = Math.max(navalSteps, landSteps);
 	frames?.push(snapshot(state, "Start", state.log.length));
+	const startOwner = new Map(Object.values(state.waa).map((w) => [w.id, w.owner]));
+	const noteCaptures = () => {
+		for (const w of Object.values(state.waa)) if (startOwner.get(w.id) !== w.owner) ctx.captured.add(w.id);
+	};
 	joinFleets(state, ctx);
 	// One replay frame per waʻa action and per land move, so the replay can show them one by one.
 	// Nothing logged means nothing happened, so no frame.
 	let logFrom = state.log.length;
 	const mark = (step: string, pid: PlayerId): void => {
+		noteCaptures();
 		if (frames && state.log.length > logFrom) frames.push(snapshot(state, step, logFrom, ctx.battles, pid, ctx.reports));
 		logFrom = state.log.length;
 		ctx.battles = [];
@@ -535,7 +568,7 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 		for (const pid of order) {
 			for (const waaId of Object.keys(orders[pid]?.waa ?? {})) {
 				const group = waaPlan.get(waaId)?.[i];
-				if (!group) continue;
+				if (!group || ctx.captured.has(waaId)) continue;
 				for (const action of group) {
 					const w = state.waa[waaId];
 					if (!w) {
