@@ -88,7 +88,11 @@ let ngForm = {
 	remind: "2",
 	takeover: "7",
 };
-let newGameOpen = !quickStart;
+let newGameOpen = false;
+// The opening screen: the main menu, over everything but the dialogs opened from it
+let menuOpen = !quickStart;
+let menuError: string | null = null;
+let signInOpen = false; // the sign-in dialog, asked for from the menu
 
 let game: GameState = startGame(quickStart
 	? {
@@ -317,9 +321,11 @@ function loadFromFile(): void {
 		const save = parseSave(await file.text());
 		if (typeof save === "string") {
 			if (newGameOpen) ngForm.error = save;
+			else if (menuOpen) menuError = save;
 			else alertBox = save;
 		} else {
 			applySave(save);
+			menuOpen = false;
 			notice = `Loaded ${file.name}: ${describeSave(save)}.`;
 		}
 		draw();
@@ -437,7 +443,10 @@ async function verifySignIn(): Promise<void> {
 	const error = await cloud.verifyCode(signIn.email, code);
 	signIn.busy = false;
 	if (error) signIn.error = error;
-	else signIn = { step: "email", email: "", code: "", busy: false, error: "", info: "", showPrivacy: false };
+	else {
+		signIn = { step: "email", email: "", code: "", busy: false, error: "", info: "", showPrivacy: false };
+		signInOpen = false;
+	}
 	draw();
 }
 
@@ -508,6 +517,7 @@ function signInDialog(): string {
 		${body}
 		<p class="hint">We keep your email address, a record of the games you start, and the online games you play. <button class="link" data-act="si-privacy">${s.showPrivacy ? "Hide the details" : "Privacy details"}</button></p>
 		${s.showPrivacy ? `<div class="privacy">${privacyText()}</div>` : ""}
+		${menuOpen ? `<div class="dialog-buttons"><button data-act="si-close">Back to the menu</button></div>` : ""}
 		<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>
 	</div>`;
 }
@@ -1216,7 +1226,7 @@ function onlineModal(): string {
 	if (onlineDialog === "opening") {
 		return `<div class="dialog" role="dialog" aria-modal="true"><h2>Online game</h2>${onlineError ? `<div class="errors"><p>${esc(onlineError)}</p></div><div class="dialog-buttons"><button data-act="og-close">Close</button>${cloud?.email() ? `<button class="primary" data-act="og-list">My games</button>` : ""}</div>` : `<p class="hint">Opening the game…</p>`}</div>`;
 	}
-	if (online?.status === "lobby" && !newGameOpen && !infoDialog) return lobbyDialog(online, SITE, onlineError, onlineInfo, onlineBusy, onlineConfirm);
+	if (online?.status === "lobby" && !menuOpen && !newGameOpen && !infoDialog) return lobbyDialog(online, SITE, onlineError, onlineInfo, onlineBusy, onlineConfirm);
 	return "";
 }
 
@@ -1280,7 +1290,7 @@ function leaveOnline(): void {
 	if (save) return applySave(save);
 	game = newGame(NAMES.slice(0, 4), 1, { deal: "ranked", placement: "players", hotseatPrivacy: false });
 	realGame = false;
-	newGameOpen = true;
+	menuOpen = true;
 	resetSelection();
 	nextPlanner();
 }
@@ -1306,6 +1316,7 @@ async function showOnline(v: GameView, key: string | null, opening: boolean): Pr
 		endPlayback();
 		realGame = false;
 		newGameOpen = false;
+		menuOpen = false;
 		notice = null;
 		joining = null;
 		infoDialog = null;
@@ -1409,7 +1420,7 @@ async function submitOnline(order: unknown): Promise<void> {
 
 // Has anything changed? Not while I'm watching a replay or in the middle of a request.
 async function checkOnline(keepError = false): Promise<void> {
-	if (!online || onlineBusy || playback || checking) return;
+	if (!online || onlineBusy || playback || checking || menuOpen) return;
 	const { id, version } = online;
 	const key = onlineKey;
 	checking = true;
@@ -1541,6 +1552,7 @@ function noteLink(): void {
 		}
 	}
 	newGameOpen = false;
+	menuOpen = false; // straight to the game, or the invitation
 	onlineDialog = "opening";
 }
 
@@ -1561,6 +1573,7 @@ async function followLink(): Promise<void> {
 	pendingLink = null;
 	if (!link) return;
 	newGameOpen = false;
+	menuOpen = false;
 	onlineDialog = null;
 	if (link.join) return openInvitation(link.join);
 	if (link.id) return openOnline(link.id, null);
@@ -1784,6 +1797,28 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "handover-ok":
 			handover = null;
 			break;
+		case "menu":
+			if (playback?.playing) handleAction("pb-play", {}); // a replay waits
+			menuOpen = true;
+			menuError = null;
+			break;
+		case "menu-continue":
+			menuOpen = false;
+			notice = null;
+			void checkOnline(); // anything that happened meanwhile
+			break;
+		case "menu-online":
+			void openGames();
+			return;
+		case "si-open":
+			signInOpen = true;
+			break;
+		case "si-close":
+			signInOpen = false;
+			break;
+		case "rules":
+			openRules();
+			return;
 		case "save-file":
 			saveToFile();
 			break;
@@ -1883,7 +1918,8 @@ function handleAction(act: string, data: DOMStringMap): void {
 			readNewGameForm(); // redraw so the swatch shows the new colour
 			break;
 		case "ng-cancel":
-			if (quickStartDone()) newGameOpen = false;
+			newGameOpen = false;
+			if (!quickStartDone()) menuOpen = true;
 			ngForm.error = "";
 			break;
 		case "ng-start": {
@@ -1902,6 +1938,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			dDrafts = {};
 			sDrafts = {};
 			newGameOpen = false;
+			menuOpen = false;
 			realGame = true;
 			notice = null;
 			startRecord();
@@ -2201,7 +2238,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			joining = null;
 			onlineError = null;
 			if (!online) onlineKey = null;
-			if (!online && !realGame) newGameOpen = true;
+			if (!online && !realGame) menuOpen = true;
 			break;
 		case "og-leave":
 			leaveOnline();
@@ -2623,10 +2660,11 @@ function draw(): void {
 	}
 	// A problem drawing the panel must never freeze the screen silently
 	try {
+		drawMenu();
 		document.getElementById("side")!.innerHTML = sidebar();
 		drawWindow();
 		settleOrders();
-		const modal = signInRequired() ? signInDialog() : onlineModal() || (confirming ? reviewDialog() : newGameOpen ? newGameDialog()
+		const modal = signInRequired() && infoDialog !== "privacy" ? (!menuOpen || signInOpen ? signInDialog() : "") : onlineModal() || (confirming ? reviewDialog() : newGameOpen ? newGameDialog()
 			: infoDialog === "privacy" ? privacyDialog() : infoDialog === "usage" ? usageDialog() : "");
 		document.getElementById("modal")!.innerHTML = modal;
 		document.getElementById("modal")!.classList.toggle("open", modal !== "");
@@ -2636,6 +2674,62 @@ function draw(): void {
 		confirming = false;
 		document.getElementById("side")!.innerHTML = `<div class="errors"><p><b>Something went wrong drawing this panel.</b> The selection was cleared; your orders are kept. Please tell Claude: ${esc(String(e))} (seed ${seed}, round ${game.round})</p></div>` + sidebar();
 	}
+}
+
+// ---------- the opening screen ----------
+
+// The picture behind the menu: src/title/battle.jpg if there is one, otherwise the game's
+// own map. (The painting isn't in the public repository: see .gitignore.)
+const TITLE_ART = Object.values(import.meta.glob<string>("./title/battle.jpg", { eager: true, query: "?url", import: "default" }))[0] ?? null;
+
+function drawMenu(): void {
+	const el = document.getElementById("menu")!;
+	const html = menuOpen ? mainMenu() : "";
+	el.classList.toggle("open", menuOpen);
+	// what's behind it can't be reached with the keyboard meanwhile
+	for (const id of ["board", "side", "orders"]) document.getElementById(id)!.inert = menuOpen;
+	if (html === menuHtml) return; // unchanged: keep the keyboard's place
+	menuHtml = html;
+	el.innerHTML = html;
+}
+let menuHtml = "";
+
+function mainMenu(): string {
+	const item = (act: string, label: string, note = "", primary = false) =>
+		`<button class="menu-item ${primary ? "main" : ""}" data-act="${act}"><b>${label}</b>${note ? `<span>${note}</span>` : ""}</button>`;
+	const account = cloud?.email();
+	let items = "";
+	if (signInRequired()) items += item("si-open", "Sign in to play", "By email, with no password", true);
+	else {
+		const going = online ? esc(online.title || "Your online game") : realGame ? esc(describeSave({ ...saveData(), savedAt: "" })) : "";
+		if (going || quickStart) items += item("menu-continue", "Continue", going, true);
+		items += item("new-game", "New game", "", !going && !quickStart);
+		if (account) items += item("menu-online", "Online games");
+		items += item("load-file", "Load a saved game");
+	}
+	items += item("rules", "Rules");
+	const small = [`<button class="link" data-act="privacy">Privacy</button>`];
+	if (isAdminUser) small.push(`<button class="link" data-act="usage">Usage</button>`);
+	if (account) small.push(`<button class="link" data-act="sign-out">Sign out</button>`);
+	return `<img class="menu-art ${TITLE_ART ? "" : "plain"}" src="${TITLE_ART ?? "map.jpg"}" alt="" />
+		<div class="menu-shade"></div>
+		<nav class="menu-panel" aria-label="Main menu">
+			<h1>Aliʻi Ai Moku</h1>
+			<p class="menu-sub">The chief who eats the islands</p>
+			${menuError ? `<div class="errors"><p>${esc(menuError)}</p></div>` : ""}
+			<div class="menu-items">${items}</div>
+			<p class="menu-small">${account ? `Signed in as ${esc(account)}<br />` : ""}${small.join(" · ")}</p>
+			<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>
+		</nav>
+		${TITLE_ART ? `<p class="menu-credit">Painting: <i>Battle at Nuʻuanu Pali</i> (detail), Herb Kawainui Kāne</p>` : ""}`;
+}
+
+// The rules open in their own tab, so they can be read beside the game. The single-file
+// copy of the game carries them inside it.
+function openRules(): void {
+	const inside = (window as unknown as { AAM_RULES?: string }).AAM_RULES;
+	const url = inside ? URL.createObjectURL(new Blob([inside], { type: "text/html" })) : "rules.html";
+	window.open(url, "_blank");
 }
 
 function drawWindow(): void {
@@ -2680,12 +2774,9 @@ function sidebar(): string {
 	if (out.length) html += `<p class="stat">Out of the game: ${out.map((p) => esc(p.name)).join(", ")}</p>`;
 	if (selectedMoku && mode.kind === "idle" && !playback && handover === null && !(canPlan() && region(selectedMoku).kind === "moku")) html += mokuInfo(selectedMoku);
 	if (online && online.status !== "lobby") html += onlinePanel(online, { watching: onlineKey !== null, site: SITE, error: onlineError, info: onlineInfo, busy: onlineBusy, confirm: onlineConfirm, hasLocal: storedSave() !== null });
-	html += `<p class="seed">${online ? "" : `seed ${seed} · `}<button class="link" data-act="new-game">new game…</button>${!online && cloud?.email() ? ` · <button class="link" data-act="og-list">online games…</button>` : ""}`;
-	if (realGame) html += ` · <button class="link" data-act="save-file">save to file</button>`;
-	html += ` · <button class="link" data-act="load-file">load from file…</button></p>`;
+	html += `<p class="seed"><button class="link" data-act="menu">main menu</button> · <button class="link" data-act="rules">rules</button>${realGame ? ` · <button class="link" data-act="save-file">save to file</button>` : ""}</p>`;
 	if (realGame) html += `<p class="hint">Saved automatically in this browser after every change.</p>`;
-	const account = cloud?.email();
-	html += `<p class="seed">${account ? `Signed in as ${esc(account)} · <button class="link" data-act="sign-out">sign out</button> · ` : ""}<button class="link" data-act="privacy">privacy</button>${isAdminUser ? ` · <button class="link" data-act="usage">usage</button>` : ""}</p>`;
+	if (!online) html += `<p class="seed">seed ${seed}</p>`;
 	if (isAdminUser && recordProblem) html += `<div class="errors"><p>${esc(recordProblem)}</p></div>`;
 	html += `<p class="copyright">Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>`;
 	return html;
@@ -3322,7 +3413,7 @@ function newGameDialog(): string {
 		<div class="ng-players">${rows}</div>
 		<p class="hint">Turn order for the first round, and the order of a ranked deal, are set by dice.</p>
 		<h3>Moku</h3>
-		${radio("ng-deal", "random", f.deal, "Dealt at random", "As in the 4.2 rules.")}
+		${radio("ng-deal", "random", f.deal, "Dealt at random", "Each player gets an equal share.")}
 		${radio("ng-deal", "ranked", f.deal, "Chosen from ranked lists", "Each player ranks the moku they want; they're dealt in snake order.")}
 		<h3>Starting units</h3>
 		${radio("ng-place", "players", f.placement, "Placed by each player", "4 more pololū and 2 pīkoi (no more than 2 in a moku), then the aliʻi with its escort and waʻa.")}
@@ -3341,7 +3432,7 @@ function newGameDialog(): string {
 		${f.error ? `<div class="errors"><p>${esc(f.error)}</p></div>` : ""}
 		<div class="dialog-buttons">
 			${f.online ? `<button data-act="og-list">My online games</button>` : `<button data-act="load-file">Load a saved game…</button>`}
-			${realGame || quickStart || online ? `<button data-act="ng-cancel">Cancel</button>` : ""}
+			<button data-act="ng-cancel">Cancel</button>
 			${f.online ? `<button class="primary" data-act="og-create" ${onlineBusy ? "disabled" : ""}>${onlineBusy ? "Creating…" : "Create the game"}</button>` : `<button class="primary" data-act="ng-start">Start the game</button>`}
 		</div>
 	</div>`;
@@ -3400,6 +3491,7 @@ for (const id of ["side", "orders"]) {
 	box.addEventListener("mouseleave", () => point(null));
 }
 document.getElementById("modal")!.addEventListener("click", onClick);
+document.getElementById("menu")!.addEventListener("click", onClick);
 document.getElementById("modal")!.addEventListener("input", (e) => {
 	const el = e.target as HTMLInputElement;
 	if (el.id === "si-email") signIn.email = el.value;
@@ -3418,6 +3510,14 @@ document.getElementById("modal")!.addEventListener("change", (e) => {
 });
 document.addEventListener("keydown", (e) => {
 	if (e.key === "Escape") {
+		if (menuOpen) {
+			// close the dialog over the menu, or the menu itself if there's a game to go back to
+			if (newGameOpen || infoDialog || signInOpen || onlineDialog || joining) {
+				newGameOpen = signInOpen = false;
+				infoDialog = onlineDialog = joining = null;
+			} else if (quickStartDone() && !signInRequired()) handleAction("menu-continue", {});
+			return draw();
+		}
 		if (confirming) confirming = false;
 		else if (newGameOpen && quickStartDone()) newGameOpen = false;
 		else if (infoDialog) infoDialog = null;
@@ -3444,8 +3544,7 @@ if (!quickStart) {
 	}
 	const save = stored ? parseSave(stored) : null;
 	if (save && typeof save !== "string") {
-		applySave(save);
-		notice = `Welcome back: your game was saved automatically (${describeSave(save)}).`;
+		applySave(save); // the menu offers to continue it
 	}
 }
 
@@ -3473,5 +3572,6 @@ if (cloud) {
 	load(s: GameState) { endPlayback(); game = upgradeState(s); kDrafts = {}; cDrafts = {}; hDrafts = {}; planner = pending()[0] ?? null; resetSelection(); draw(); },
 	setDraft(pid: PlayerId, o: KauwelaOrders) { (inKauwela() ? kDrafts : cDrafts)[pid] = o; planner = pid; draw(); },
 	setHiring(pid: PlayerId, o: HiringOrder) { hDrafts[pid] = o; planner = pid; draw(); },
+	look(v: ViewBox) { Object.assign(view, v); draw(); }, // for the pictures in the rules
 	setRanking(pid: PlayerId, list: RegionId[]) { dDrafts[pid] = list.slice(); planner = pid; handover = null; draw(); },
 };

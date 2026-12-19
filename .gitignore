@@ -2,3 +2,6 @@ node_modules
 dist
 __pycache__
 supabase/functions/game/index.js
+# Title-screen painting by Herb Kawainui Kāne: kept out of this public repository until its
+# use is licensed. Without it the opening screen shows the game's map.
+src/title/battle.jpg

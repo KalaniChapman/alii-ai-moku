@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aliʻi Ai Moku: the rules</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,400;0,600;0,700;1,400&family=Noto+Serif:wght@600;700&display=swap" rel="stylesheet" />
+<style>
+:root { --ink: #22201c; --soft: #6a6358; --line: #ddd3c2; --paper: #fbf7ef; --red: #96301a; --sea: #172a3d; --gold: #ffd54a; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 "Noto Sans", system-ui, sans-serif; }
+h1, h2, h3 { font-family: "Noto Serif", Georgia, serif; line-height: 1.25; }
+h1 { font-size: 42px; margin: 0; color: #ffe9c4; }
+h2 { font-size: 27px; color: var(--red); margin: 60px 0 10px; padding-top: 14px; border-top: 2px solid var(--line); }
+h3 { font-size: 18.5px; margin: 28px 0 4px; }
+p { margin: 10px 0; }
+a { color: #1f5f93; }
+ul, ol { padding-left: 24px; margin: 10px 0; }
+li { margin: 6px 0; }
+header { background: var(--sea); color: #d9e3ec; padding: 44px 24px 34px; }
+header > div { max-width: 1120px; margin: 0 auto; }
+header p { margin: 8px 0 0; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px 80px; display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 50px; }
+nav { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 30px 0; font-size: 13.5px; }
+nav ol { list-style: none; padding: 0; margin: 0; }
+nav li { margin: 0; }
+nav a { display: block; padding: 4px 0; color: var(--soft); text-decoration: none; }
+nav a:hover { color: var(--red); text-decoration: underline; }
+main { min-width: 0; }
+main > h2:first-child { border: 0; margin-top: 26px; }
+figure { margin: 22px 0; }
+figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+figcaption { font-size: 14px; line-height: 1.5; color: #4c463c; margin-top: 9px; }
+figcaption ol { list-style: none; padding: 0; margin: 6px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 22px; }
+figcaption li { margin: 0; padding-left: 29px; position: relative; }
+figcaption li::before { content: counter(list-item); position: absolute; left: 0; top: 1px; width: 20px; height: 20px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 1.5px #1a1200; font: 700 12px/20px "Noto Sans", sans-serif; text-align: center; color: #1a1200; }
+.side { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 30px; align-items: start; }
+.side figure { margin: 14px 0; grid-column: 2; grid-row: 1; }
+.side > div { grid-column: 1; grid-row: 1; }
+.two, .three { display: grid; gap: 14px; align-items: start; }
+.two { grid-template-columns: 1fr 1fr; }
+.three { grid-template-columns: repeat(3, 1fr); }
+.three figcaption b { display: block; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14.5px; line-height: 1.45; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { font-size: 12.5px; color: var(--soft); font-weight: 600; border-bottom-width: 2px; }
+td.n, th.n { text-align: center; white-space: nowrap; }
+td img { display: block; width: 24px; height: 32px; object-fit: contain; }
+td img.w { width: 42px; }
+.key { background: #f1e8d6; border-left: 4px solid var(--red); border-radius: 0 6px 6px 0; padding: 10px 16px; margin: 18px 0; }
+.key p { margin: 4px 0; }
+footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px solid var(--line); padding-top: 14px; }
+@media screen and (max-width: 860px) {
+	.wrap { display: block; }
+	nav { position: static; max-height: none; padding: 20px 0 0; columns: 2; }
+	.side { display: block; }
+	.side figure { max-width: 360px; }
+	figcaption ol { grid-template-columns: 1fr; }
+	.scroll { overflow-x: auto; }
+}
+@media print {
+	@page { size: A4; margin: 16mm 16mm 18mm; }
+	html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+	body { background: #fff; font-size: 11pt; line-height: 1.5; }
+	header { padding: 22px 24px; border-radius: 8px; }
+	h1 { font-size: 30pt; }
+	h2 { font-size: 18pt; margin-top: 26px; break-after: avoid; }
+	h3 { font-size: 13pt; margin-top: 18px; break-after: avoid; }
+	.wrap { display: block; padding: 0; max-width: none; }
+	nav { position: static; max-height: none; columns: 3; padding: 14px 0 0; font-size: 10pt; }
+	figure, table, .key, .side .pic { break-inside: avoid; }
+	tr { break-inside: avoid; }
+	figcaption { font-size: 10pt; }
+	table { font-size: 10.5pt; }
+	p, li { orphans: 3; widows: 3; }
+	.side { display: flow-root; }
+	.side > .pic { float: right; width: 235px; margin: 4px 0 12px 22px; }
+	.side table { width: auto; }
+	.wide img { max-height: 88mm; width: auto; max-width: 100%; }
+	.two { width: 88%; }
+	#battle, #standing, #hiring { break-before: page; }
+	img[src*=ground] { max-height: 70mm; }
+	.noprint { display: none; }
+}
+</style>
+</head>
+<body>
+<header><div>
+	<h1>Aliʻi Ai Moku</h1>
+	<p><b>The rules, version 5.1</b> · December 2026</p>
+	<p>A strategy game for 2 to 7 players, set in 18th-century Hawaiʻi before contact.</p>
+</div></header>
+<div class="wrap">
+<nav aria-label="Contents"><ol>
+	<li><a href="#short">The game in short</a></li>
+	<li><a href="#board">The board</a></li>
+	<li><a href="#units">Units and waʻa</a></li>
+	<li><a href="#setup">Setting up</a></li>
+	<li><a href="#round">A round</a></li>
+	<li><a href="#land">Moving by land</a></li>
+	<li><a href="#sea">Moving by sea</a></li>
+	<li><a href="#steps">Who gets there first</a></li>
+	<li><a href="#attacks">Attacks</a></li>
+	<li><a href="#command">The aliʻi’s command</a></li>
+	<li><a href="#battle">Battles on land</a></li>
+	<li><a href="#landings">Landings</a></li>
+	<li><a href="#seabattle">Battles at sea</a></li>
+	<li><a href="#duel">Single combat</a></li>
+	<li><a href="#standing">Standing orders</a></li>
+	<li><a href="#consolidation">Consolidation</a></li>
+	<li><a href="#mana">Makahiki: mana</a></li>
+	<li><a href="#hiring">Makahiki: puaʻa and hiring</a></li>
+	<li><a href="#succession">When an aliʻi dies</a></li>
+	<li><a href="#changes">What has changed</a></li>
+</ol></nav>
+<main>
+
+<h2 id="short">The game in short</h2>
+<p>You lead an aliʻi and their forces, and try to take control of the islands. The map is divided into 31 moku. Each round has two seasons:</p>
+<ul>
+	<li>In the <b>Kauwela</b>, the season of war, everyone plans their moves in secret. Then all the orders play out together, with battles wherever forces meet.</li>
+	<li>In the <b>Makahiki</b>, the harvest season, everyone counts their mana, collects puaʻa from their moku, and hires new units.</li>
+</ul>
+<div class="key">
+	<p><b>To win:</b> hold 24 of the 31 moku at the end of a Makahiki, or be the last player left.</p>
+	<p>You are out only when you have no units, no waʻa and no moku.</p>
+</div>
+
+<h2 id="board">The board</h2>
+<figure class="wide"><img src="rules/board.webp" alt="The whole board: the eight main Hawaiian islands divided into moku, surrounded by sea zones" /><figcaption>The whole board. Each colour is a player’s moku. Here four aliʻi each hold their home islands.</figcaption></figure>
+<figure class="wide"><img src="rules/close.webp" alt="A closer view of Maui and Hawaiʻi with seven numbered markers" /><figcaption>A closer look.<ol>
+	<li><b>A moku.</b> Its colour shows who holds it.</li>
+	<li><b>A coastal sea zone.</b> Waʻa sail here, and beach on the moku around it.</li>
+	<li><b>A channel,</b> a sea zone between islands. No battles are fought in a channel.</li>
+	<li><b>A thick black border:</b> cliffs or mountains. No one can cross it.</li>
+	<li><b>A waʻa on the beach.</b> It is empty: its units are ashore.</li>
+	<li><b>A waʻa at sea.</b> The small number is how many units are aboard.</li>
+	<li><b>Units in a moku.</b> A small number means more than one of that kind.</li>
+</ol></figcaption></figure>
+<p>The 29 main moku each bring in <b>3 puaʻa</b> a round. Niʻihau and Kahoʻolawe, which weren’t permanently settled, bring in <b>1</b> each.</p>
+<p><b>Holding a moku.</b> A moku belongs to the last player whose units entered it. It stays yours when you leave it empty, until an enemy enters.</p>
+
+<h2 id="units">Units and waʻa</h2>
+<p>All rolls use a twelve-sided die. A unit hits on the number shown <b>or higher</b>, so “9+” hits on 9, 10, 11 or 12.</p>
+<div class="scroll"><table id="unit-table">
+<tr><th></th><th>Unit</th><th class="n">Cost (puaʻa)</th><th class="n">Missile</th><th class="n">Melee</th><th class="n">At sea</th></tr>
+<tr data-unit="pololu"><td><img src="units/pololu.png" alt="" /></td><td><b>Pololū</b> (long spear)</td><td class="n">2</td><td class="n">–</td><td class="n">9+</td><td class="n">10+</td></tr>
+<tr data-unit="pikoi"><td><img src="units/pikoi.png" alt="" /></td><td><b>Pīkoi</b> (tripping cord)</td><td class="n">3</td><td class="n">8+ to trip</td><td class="n">5+ if it tripped</td><td class="n">9+</td></tr>
+<tr data-unit="koa"><td><img src="units/koa.png" alt="" /></td><td><b>Koa</b> (warrior)</td><td class="n">4</td><td class="n">–</td><td class="n">7+</td><td class="n">8+</td></tr>
+<tr data-unit="ihe"><td><img src="units/ihe.png" alt="" /></td><td><b>Ihe</b> (throwing spear)</td><td class="n">4</td><td class="n">8+</td><td class="n">–</td><td class="n">9+</td></tr>
+<tr data-unit="maa"><td><img src="units/maa.png" alt="" /></td><td><b>Maʻa</b> (sling)</td><td class="n">5</td><td class="n">7+</td><td class="n">–</td><td class="n">8+</td></tr>
+<tr data-unit="lua"><td><img src="units/lua.png" alt="" /></td><td><b>Lua</b> (master of hand-to-hand fighting)</td><td class="n">not for hire</td><td class="n">–</td><td class="n">6+, improving</td><td class="n">7+</td></tr>
+<tr data-unit="alii"><td><img src="units/alii.png" alt="" /></td><td><b>Aliʻi</b> (you)</td><td class="n">not for hire</td><td class="n">7+, round 1 only</td><td class="n">6+</td><td class="n">7+</td></tr>
+</table></div>
+<ul>
+	<li><b>Pīkoi</b> trip first and kill second. A tripped enemy can’t strike that round, and the pīkoi that tripped it then tries to kill it on 5+. If it survives, it fights again next round. At sea, pīkoi don’t trip: they shoot to kill.</li>
+	<li><b>Lua</b> improve as a land battle goes on: 6+ in round 1, 5+ in round 2, 4+ in round 3, and 3+ from round 4. They come only from mana.</li>
+	<li><b>Your aliʻi</b> shoots in the first round of a land battle, and strikes in every round.</li>
+</ul>
+<div class="scroll"><table id="waa-table">
+<tr><th></th><th>Waʻa</th><th class="n">Cost (puaʻa)</th><th class="n">Carries</th></tr>
+<tr data-waa="waa"><td><img class="w" src="units/waa.png" alt="" /></td><td><b>Waʻa</b> (outrigger canoe)</td><td class="n">3</td><td class="n">10 units</td></tr>
+<tr data-waa="peleleu"><td><img class="w" src="units/peleleu.png" alt="" /></td><td><b>Waʻa peleleu</b> (double-hulled)</td><td class="n">5</td><td class="n">20 units</td></tr>
+</table></div>
+
+<h2 id="setup">Setting up</h2>
+<p>The 29 main moku are shared out equally. Niʻihau and Kahoʻolawe always start empty.</p>
+<div class="scroll"><table id="deal-table">
+<tr><th>Players</th><th class="n">2</th><th class="n">3</th><th class="n">4</th><th class="n">5</th><th class="n">6</th><th class="n">7</th></tr>
+<tr><td>Moku each</td><td class="n">14</td><td class="n">9</td><td class="n">7</td><td class="n">5</td><td class="n">4</td><td class="n">4</td></tr>
+<tr><td>Main moku left empty</td><td class="n">1</td><td class="n">2</td><td class="n">1</td><td class="n">4</td><td class="n">5</td><td class="n">1</td></tr>
+</table></div>
+<p>The host chooses how:</p>
+<ul>
+	<li><b>At random.</b></li>
+	<li><b>From ranked lists.</b> Each player secretly ranks at least twice as many moku as they’ll get. The moku are then dealt in snake order (first to last, then last to first, and so on). On each turn you get the highest moku on your list that’s still free. If your list runs out, you get a free moku beside the ones you have.</li>
+</ul>
+<p>Then everyone places their starting units, all at once:</p>
+<ol>
+	<li>Each of your moku gets one pololū.</li>
+	<li>You place 4 more pololū and 2 pīkoi in your moku, with no more than 2 of these in any one moku.</li>
+	<li>You place your aliʻi in one of your moku, with a maʻa, a koa and a waʻa.</li>
+</ol>
+<figure class="wide"><img src="rules/setup.webp" alt="Northern Hawaiʻi at the start of a game, with three numbered markers" /><figcaption>Kalaniʻōpuʻu’s starting position.<ol>
+	<li><b>The aliʻi’s home:</b> the aliʻi, a koa, a maʻa and the moku’s own pololū.</li>
+	<li><b>The first waʻa,</b> on the beach facing H5. Kohala also has a beach on H1, so the player chose.</li>
+	<li><b>Extra units:</b> one of the 4 extra pololū went to Hāmākua.</li>
+</ol></figcaption></figure>
+<p>Everyone starts at mana 1. Dice set the turn order for the first round.</p>
+
+<h2 id="round">A round</h2>
+<ol>
+	<li><b>Kauwela orders.</b> Everyone plans all their moves at once, in secret.</li>
+	<li><b>The Kauwela plays out.</b> When the last player submits, all the orders are carried out step by step, and battles are fought as forces meet.</li>
+	<li><b>Consolidation.</b> Everyone makes one short final move, with no fighting.</li>
+	<li><b>Makahiki: mana.</b> Mana goes up or down. This sets the turn order for the next round. If anyone holds 24 moku, they win.</li>
+	<li><b>Makahiki: hiring.</b> Everyone spends their puaʻa and places their new units.</li>
+</ol>
+<p><b>Turn order</b> goes by mana, highest first, with ties settled by dice. It decides who acts first within each step of the Kauwela.</p>
+<p><b>Changing your mind.</b> You can take back your orders and change them until the last player has submitted.</p>
+
+<h2 id="land">Moving by land</h2>
+<p>Each unit may march <b>one moku</b> per Kauwela, into a neighbouring moku. Units with the aliʻi may go further (see <a href="#command">the aliʻi’s command</a>).</p>
+<figure class="wide"><img src="rules/march.webp" alt="The orders window for Wailuku beside the map, with places to march highlighted" /><figcaption>Ordering a march from Wailuku. Click a moku to open its window.<ol>
+	<li>Units <b>staying.</b> Click one to send it across.</li>
+	<li>Units <b>moving.</b></li>
+	<li><b>Where they can go:</b> click a button, or a highlighted moku on the map. Red with ⚔ means enemy units are there.</li>
+</ol></figcaption></figure>
+<ul>
+	<li>Marching into <b>your own moku or an empty one</b> is just a move. If the moku wasn’t yours, it is now.</li>
+	<li>Marching into a moku with <b>enemy units</b> in it is an attack, and a battle is fought there.</li>
+	<li>Units in a moku on your aliʻi’s route can join the march as the aliʻi comes through, and share the aliʻi’s moves.</li>
+	<li>Units without orders stay where they are.</li>
+</ul>
+<div class="side"><figure class="pic"><img src="rules/odds.webp" alt="An order to attack Honuaʻula, with an 89% chance to take it" /></figure><div>
+	<p>When you order an attack, the game shows your chance of taking the moku and the average losses on each side. It works these out from the units there <b>now</b>. Your enemy is giving orders too, so the force you meet may be different.</p>
+</div></div>
+
+<h2 id="sea">Moving by sea</h2>
+<p>In each Kauwela a waʻa may sail <b>2 sea zones</b> and take <b>3 actions.</b> Sailing isn’t an action. The actions are:</p>
+<div class="scroll"><table>
+<tr><th>Action</th><th>What happens</th></tr>
+<tr><td><b>Launch</b></td><td>The waʻa puts out to sea from its beach. Units boarding there are part of the launch.</td></tr>
+<tr><td><b>Beach</b></td><td>The waʻa comes ashore and <b>everyone aboard gets off.</b> If the moku was empty, it’s now yours.</td></tr>
+<tr><td><b>Put ashore</b></td><td>Some or all of the units aboard get off. The waʻa stays at sea.</td></tr>
+<tr><td><b>Take aboard</b></td><td>Units in a moku beside the sea zone get on. The waʻa stays at sea.</td></tr>
+<tr><td><b>Scuttle</b></td><td>You destroy your own empty waʻa on the beach, so no one can capture it.</td></tr>
+</table></div>
+<figure class="wide"><img src="rules/launch.webp" alt="The orders window for a waʻa beached at Kohala" /><figcaption>Launching. Click a waʻa to open its window.<ol>
+	<li>Units <b>ashore.</b></li>
+	<li>Units going <b>aboard,</b> and how many places are filled.</li>
+	<li><b>Launch.</b> Or click a highlighted sea zone to launch and sail there in one go.</li>
+</ol></figcaption></figure>
+<figure class="wide"><img src="rules/shore.webp" alt="The waʻa's voyage drawn on the map, and the choices at the shore of Kaupō" /><figcaption>Arriving. The player has clicked Kaupō, an enemy moku.<ol>
+	<li><b>The voyage so far.</b></li>
+	<li><b>Beach here:</b> everyone aboard lands. Enemy units hold Kaupō, so they’ll have to fight.</li>
+	<li><b>Put some ashore:</b> choose who lands. The waʻa stays at sea.</li>
+	<li><b>The route,</b> from Kohala through the ʻAlenuihāhā Channel to M3.</li>
+</ol></figcaption></figure>
+<ul>
+	<li>No one stays aboard a waʻa on a beach.</li>
+	<li>A waʻa may end the Kauwela at sea, with units aboard.</li>
+	<li>Some moku have two or three beaches, each facing a different sea zone. A waʻa launches into the zone its beach faces.</li>
+	<li><b>Land and sea together.</b> Units can march and then board a waʻa. They can also land and then march on, because a landing uses a waʻa action and not a land move.</li>
+	<li>Beaching or putting units ashore where enemy units are is <a href="#landings">a landing</a>. An empty waʻa won’t beach there.</li>
+</ul>
+
+<h2 id="steps">Who gets there first</h2>
+<p>The Kauwela plays out in steps. In each step:</p>
+<ol>
+	<li><b>Every waʻa</b> does the next thing on its list: one action, or one sea zone sailed.</li>
+	<li>Then <b>every land force</b> marches one moku.</li>
+</ol>
+<div class="key"><p><b>In each step, all waʻa act before any land force moves.</b> Turn order applies separately to each: first among the waʻa, then among the land forces.</p></div>
+<div class="three">
+	<figure><img src="rules/step0.webp" alt="Blue units and a waʻa in Hāna, with red units next door in Kaupō" /><figcaption><b>Before step 1</b>Kahekili (red), who is first in turn order, has ordered a march from Kaupō into Hāna. Kalaniʻōpuʻu (blue) has ordered his waʻa to launch with everyone in Hāna.</figcaption></figure>
+	<figure><img src="rules/step1.webp" alt="The blue waʻa is now at sea with four units aboard" /><figcaption><b>Step 1, waʻa</b>The waʻa launches first, even though Kahekili is ahead in turn order.</figcaption></figure>
+	<figure><img src="rules/step2.webp" alt="The red units are now in Hāna" /><figcaption><b>Step 1, land forces</b>Kahekili marches in and takes Hāna without a fight.</figcaption></figure>
+</div>
+<p>If Kalaniʻōpuʻu had left even one unit behind, it would have fought alone.</p>
+<p>The more a waʻa does, the later it arrives. Launching, sailing two zones and beaching takes four steps, while a march next door happens in step 1. By the time your waʻa lands, things ashore may have changed.</p>
+
+<h2 id="attacks">Attacks</h2>
+<p>Any move into enemy-held ground or water is an <b>attack</b>: marching into an enemy-held moku, landing on an enemy-held shore, or starting a battle at sea. An attack isn’t an extra move. It uses up the move or action as usual, <b>and</b> one of the force’s attacks.</p>
+<ul>
+	<li>Each unit may start <b>one attack</b> per Kauwela, or more when it’s with a high-mana aliʻi.</li>
+	<li>Attacks are counted for each unit, across land and sea, for the whole Kauwela.</li>
+	<li>Units with no attacks left can still move through friendly or empty ground.</li>
+	<li>Defending never uses an attack.</li>
+</ul>
+<div class="key"><p><b>In the first round, no one may attack an aliʻi’s force:</b> a moku with an aliʻi in it, or a fleet at sea with an aliʻi aboard. The aliʻi’s own force may still attack others.</p></div>
+
+<h2 id="command">The aliʻi’s command</h2>
+<p>As your mana grows, the units <b>with your aliʻi</b> can do more.</p>
+<div class="scroll"><table id="command-table">
+<tr><th>Mana</th><th class="n">Land moves</th><th class="n">Attacks</th><th class="n">Sea zones sailed</th><th class="n">Waʻa actions</th></tr>
+<tr data-mana="2"><td>below 3</td><td class="n">1</td><td class="n">1</td><td class="n">2</td><td class="n">3</td></tr>
+<tr data-mana="3"><td>3–4</td><td class="n">2</td><td class="n">1</td><td class="n">4</td><td class="n">5</td></tr>
+<tr data-mana="5"><td>5–7</td><td class="n">2</td><td class="n">2</td><td class="n">4</td><td class="n">5</td></tr>
+<tr data-mana="8"><td>8–9</td><td class="n">3</td><td class="n">2</td><td class="n">6</td><td class="n">7</td></tr>
+<tr data-mana="10"><td>10 or more</td><td class="n">3</td><td class="n">3</td><td class="n">6</td><td class="n">7</td></tr>
+</table></div>
+<p>Don’t add moves and attacks together. At mana 5 your aliʻi’s force has 2 land moves, and either or both can be attacks. It can’t go 4 moku. The bonuses follow your mana as it is now, and you lose them if it drops.</p>
+<h3>The aliʻi’s fleet</h3>
+<p>At sea the bonuses go to the aliʻi’s fleet: the waʻa carrying the aliʻi, and every waʻa of yours that joins it. A waʻa joins when it’s at sea in the same zone as the aliʻi’s waʻa, or beached with it on the same beach. It then stays in the fleet until the Kauwela ends. What it did before joining still counts towards its limits.</p>
+<figure class="wide"><img src="rules/fleet.webp" alt="Two red waʻa at sea in M3 and a third beached at Honuaʻula" /><figcaption>Kahekili’s waʻa, at mana 3.<ol>
+	<li><b>The aliʻi’s waʻa</b> can sail 4 zones and take 5 actions.</li>
+	<li><b>Another waʻa in the same sea zone</b> is in the fleet, and can do the same.</li>
+	<li><b>A waʻa on a beach</b> isn’t in this fleet. It has to launch and meet the fleet at sea.</li>
+</ol></figcaption></figure>
+
+<h2 id="battle">Battles on land</h2>
+<p>A land battle is fought in rounds until one side is gone. <b>Once it begins, there is no retreat.</b> Each round has two parts:</p>
+<div class="two">
+	<figure><img src="rules/battle-1.webp" alt="The battle box after the missile phase of round 1" /><figcaption><b>1. Missile.</b> Ihe and maʻa shoot, and so does an aliʻi in round 1. Pīkoi try to trip. Gold numbers are hits. Here Kahekili’s aliʻi and maʻa hit, and so does Kalaniʻōpuʻu’s ihe. Units that fall here don’t get to strike.</figcaption></figure>
+	<figure><img src="rules/battle-2.webp" alt="The battle box after the melee phase of round 1" /><figcaption><b>2. Melee.</b> Pololū, koa, lua and aliʻi strike, and pīkoi try to finish anyone they tripped. Here Kahekili’s aliʻi, a koa and a pololū hit. Only one of Kalaniʻōpuʻu’s units is left.</figcaption></figure>
+</div>
+<ul>
+	<li>Hits in the same part happen at the same moment, so units that fall together still get their roll.</li>
+	<li>Your <b>casualty order</b> decides which of your units fall first. You set it in your standing orders.</li>
+	<li>If the attackers win, they move in and take the moku, <b>along with any enemy waʻa beached there.</b></li>
+</ul>
+<p>Taking a moku with no one in it isn’t a battle. The moku becomes yours, but waʻa beached there still belong to the enemy.</p>
+
+<h2 id="landings">Landings</h2>
+<p>Coming ashore where enemy units hold the moku is hard. A landing uses a waʻa action, and one attack for everyone landing. The defenders choose beforehand, in their standing orders, how they’ll meet it:</p>
+<div class="side"><figure class="pic"><img src="rules/landing.webp" alt="The battle box showing the defenders' free attack on a landing" /><figcaption>Kahekili’s free attack. Three of the eight invaders fall before they can strike.</figcaption></figure><div>
+	<p><b>Free attack</b> (unless you choose otherwise). The defenders fight one full round, missile and melee, before the invaders can strike back. Then the battle goes on as normal. If the defenders’ aliʻi takes part, it costs that player 1 mana: an honourable aliʻi lets the enemy land.</p>
+	<p><b>Hold and fight.</b> There is no free round.</p>
+	<p><b>Withdraw.</b> All the defenders leave before the landing, and no one strikes. They go to the moku you named in your orders. If you didn’t name one, or it isn’t open to them, they go to the neighbouring moku of yours with the most units, or else to an empty neighbour. You can also send them out to sea, if you have a big enough waʻa on a <b>different</b> beach of that moku. No mana is won or lost.</p>
+	<p>If the defenders withdraw by land, the invaders take any waʻa left on the beach.</p>
+	<p><b>Marching on.</b> A force that wins ashore, or lands unopposed, can march on in the same Kauwela if it has the land moves, and the attacks if it meets more enemies.</p>
+	<p><b>If the landing fails,</b> the empty waʻa stays at sea and is still yours.</p>
+</div></div>
+<div class="key"><p>Bring numbers. Against a prepared defender, you need about one and a half times their force for an even chance.</p></div>
+
+<h2 id="seabattle">Battles at sea</h2>
+<p>Enemies may fight when a waʻa sails or launches into a coastal sea zone where enemy waʻa are already at sea. Waʻa on a beach aren’t involved, and no one fights in a channel.</p>
+<div class="side"><figure class="pic"><img src="rules/sea.webp" alt="The battle box after round 1 of a battle at sea" /><figcaption>Round 1 at sea. A koa hits on 8+ and a pololū on 10+. Kalaniʻōpuʻu loses two pololū.</figcaption></figure><div>
+	<h3 style="margin-top:8px">Who fights</h3>
+	<p>Each waʻa has a stance: <b>engage, avoid,</b> or <b>engage only if stronger.</b></p>
+	<ul>
+		<li>If neither side wants to fight, they pass each other.</li>
+		<li>If only one side wants to fight, the other has a 50% chance to slip away.</li>
+		<li>Whoever wants the fight starts it and uses an attack. If both do, the one arriving starts it. A fleet with no attacks left can’t start a battle.</li>
+	</ul>
+	<h3>The battle</h3>
+	<p>It lasts up to <b>3 rounds</b>, and no one can flee. In each round every unit aboard shoots once, using its “at sea” number, and each hit kills. If both sides still have units after 3 rounds, no one has won or lost.</p>
+	<p>A battle at sea doesn’t use a waʻa action.</p>
+	<h3>Empty waʻa</h3>
+	<p>When one side has no units left, the winner rolls for each of the loser’s waʻa. On 4+ it’s captured, if the winner has a spare unit to crew it. Otherwise it’s lost at sea. A captured waʻa can’t take orders until the next Kauwela.</p>
+</div></div>
+
+<h2 id="duel">Single combat</h2>
+<p>Champions can settle a large land battle or landing, instead of the armies. It’s offered once, before the fighting, and only if:</p>
+<ul>
+	<li>there are at least <b>20 units</b> in the battle, with at least <b>8 on the weaker side</b>, and</li>
+	<li>the defenders have somewhere to withdraw to.</li>
+</ul>
+<div class="side"><figure class="pic"><img src="rules/duel.webp" alt="Two aliʻi in single combat, each with 2 of 7 hit points left" /><figcaption>Two aliʻi in single combat. After two rounds, each has 2 of 7 hit points left.</figcaption></figure><div>
+	<h3 style="margin-top:8px">Who fights</h3>
+	<ul>
+		<li>If both aliʻi are there and one challenges the other, the challenge <b>must be accepted.</b></li>
+		<li>Otherwise each side sends its best unit: lua, then koa, maʻa, ihe, pīkoi, pololū. If both sides challenge, the attacker’s challenge comes first.</li>
+		<li>A champion’s challenge can be declined. If the side with more units declines, it loses 1 mana.</li>
+	</ul>
+	<h3>The duel</h3>
+	<p>Champions have <b>5 hit points</b>, or <b>7</b> for an aliʻi or lua. Both strike at the same moment each round, using their melee number. Ihe and maʻa use their missile number. Lua improve each round, and an aliʻi also shoots in round 1. A pīkoi tries to trip first: if it does, the other champion can’t strike that round, and the pīkoi strikes on 5+.</p>
+	<p>Each hit rolls again for damage:</p>
+	<table id="damage-table">
+	<tr><th>Damage</th><th class="n">Most units</th><th class="n">Aliʻi and lua</th></tr>
+	<tr><td>1 (minor)</td><td class="n">1–3</td><td class="n">1</td></tr>
+	<tr><td>2 (moderate)</td><td class="n">4–6</td><td class="n">2–4</td></tr>
+	<tr><td>3 (severe)</td><td class="n">7–9</td><td class="n">5–8</td></tr>
+	<tr><td>4 (mortal)</td><td class="n">10–11</td><td class="n">9–10</td></tr>
+	<tr><td>5 (critical)</td><td class="n">12</td><td class="n">11–12</td></tr>
+	</table>
+</div></div>
+<h3>Afterwards</h3>
+<ul>
+	<li><b>The loser honours it.</b> Losing defenders withdraw unharmed, and the attackers take the moku. Losing attackers call off the attack, and never left where they were. The duel counts as the battle won or lost.</li>
+	<li><b>The loser fights on.</b> The battle is fought after all, with no free attack. This costs a defender 1 mana and an attacker 2. The battle’s result counts, and not the duel’s.</li>
+	<li><b>Both aliʻi fall.</b> There is no battle, and the attackers withdraw with their aliʻi’s body. Each player gains 2 mana for killing an aliʻi, and loses none for losing one.</li>
+	<li><b>Both champions fall.</b> The attackers press on half the time, and fight with no free attack against them. Otherwise they pull back, and no one has won or lost.</li>
+</ul>
+
+<h2 id="standing">Standing orders</h2>
+<div class="side"><figure class="pic"><img src="rules/standing.webp" alt="The standing orders panel" /><figcaption>The standing orders, as they are at the start.</figcaption></figure><div>
+	<p>Standing orders answer every question a battle could ask, so no one has to wait for a reply in the middle of one. They stay in force from round to round until you change them.</p>
+	<ul>
+		<li><b>When enemies land:</b> free attack, hold and fight, or withdraw.</li>
+		<li><b>At sea:</b> engage, avoid, or engage only if stronger.</li>
+		<li><b>Challenge before battle:</b> never, with your best champion, or with your aliʻi if theirs is there.</li>
+		<li><b>If challenged by a champion:</b> accept or decline.</li>
+		<li><b>If your champion loses:</b> honour it or fight on.</li>
+		<li><b>Casualties:</b> which of your units fall first.</li>
+	</ul>
+	<p>You can also set one moku’s answer to a landing, and where its units withdraw to, in that moku’s window. You can set one waʻa’s stance in its window.</p>
+</div></div>
+
+<h2 id="consolidation">Consolidation</h2>
+<p>The Kauwela closes with one short move for everyone, ordered together once the fighting is over.</p>
+<ul>
+	<li>Each unit may march <b>one moku</b>. Your aliʻi gets no extra moves here.</li>
+	<li>Each waʻa may take <b>one action</b>, but can’t sail.</li>
+	<li>Units can’t do both: a unit put ashore now can’t also march.</li>
+	<li>Waʻa go first, then land forces, in turn order.</li>
+	<li><b>There is no fighting.</b> You can enter your own moku, an empty one, or an enemy moku with no units in it. If another player’s units get there before yours, your move is blocked.</li>
+</ul>
+
+<h2 id="mana">Makahiki: mana</h2>
+<p>Mana is your aliʻi’s personal and spiritual power, and their authority as a chief. At each Makahiki, everything that happened in the round is added up into one change.</p>
+<div class="scroll"><table id="event-table">
+<tr><th>What happened</th><th class="n">Mana</th></tr>
+<tr data-event="majorIsland"><td>You hold all of Kauaʻi, Oʻahu, Maui or Hawaiʻi</td><td class="n">+1 each</td></tr>
+<tr data-event="battlesPer"><td>Battles won minus battles lost, by all your forces</td><td class="n">+1 for every 2 (−1 for every 2 lost)</td></tr>
+<tr data-event="waaPer"><td>Waʻa captured minus waʻa lost (a peleleu counts as 2)</td><td class="n">+1 for every 3 (−1 for every 3 lost)</td></tr>
+<tr data-event="aliiKilled"><td>You killed an enemy aliʻi</td><td class="n">+2</td></tr>
+<tr data-event="freeAttackByAlii"><td>Your aliʻi took part in a free attack on a landing</td><td class="n">−1</td></tr>
+<tr data-event="duelDeclined"><td>You declined a champion’s challenge, with the larger force</td><td class="n">−1</td></tr>
+<tr><td>You lost a duel and fought on</td><td class="n">−1 defending, −2 attacking</td></tr>
+<tr data-event="aliiLost"><td>Your aliʻi was killed in battle</td><td class="n">−3</td></tr>
+</table></div>
+<h3>Levels</h3>
+<p>Each level brings extra puaʻa every round you’re at it. Its gift comes only the first time you reach it, and you still get the gifts of any levels you skip on the way up.</p>
+<div class="scroll"><table id="level-table">
+<tr><th class="n">Mana</th><th class="n">Puaʻa each round</th><th>Gift, the first time</th><th>Your aliʻi</th></tr>
+<tr data-level="1"><td class="n">1</td><td class="n">+1</td><td></td><td></td></tr>
+<tr data-level="2"><td class="n">2</td><td class="n">+1</td><td>a pīkoi</td><td></td></tr>
+<tr data-level="3"><td class="n">3</td><td class="n">+2</td><td>a waʻa</td><td>moves twice</td></tr>
+<tr data-level="4"><td class="n">4</td><td class="n">+2</td><td>two pololū</td><td></td></tr>
+<tr data-level="5"><td class="n">5</td><td class="n">+2</td><td>a waʻa peleleu</td><td>attacks twice</td></tr>
+<tr data-level="6"><td class="n">6</td><td class="n">+2</td><td>a lua</td><td></td></tr>
+<tr data-level="7"><td class="n">7</td><td class="n">+3</td><td>a lua training ground</td><td></td></tr>
+<tr data-level="8"><td class="n">8</td><td class="n">+3</td><td>a koa, a pīkoi and an ihe</td><td>moves three times</td></tr>
+<tr data-level="9"><td class="n">9</td><td class="n">+3</td><td>a koa and a maʻa</td><td></td></tr>
+<tr data-level="10"><td class="n">10</td><td class="n">+4</td><td></td><td>attacks three times</td></tr>
+</table></div>
+<p>Above 10, level 10 applies. Mana can fall below 0. At 0 or below there’s no extra puaʻa, but no other penalty for being there.</p>
+<figure class="wide"><img src="rules/ground.webp" alt="Kauaʻi with a lua training ground in Waimea" /><figcaption>Kāʻeokūlani at mana 7.<ol><li><b>A lua training ground,</b> in Waimea.</li></ol></figcaption></figure>
+<p><b>The lua training ground.</b> You choose which of your moku it goes in. From the next round, one lua appears there every Makahiki. You lose the ground if your mana drops by exactly 3 in one round (see the table below), or if an enemy takes the moku. Climbing back up to level 7 brings it back.</p>
+<h3>Drops</h3>
+<p>If your mana goes down, <b>one row</b> of this table applies: the one for that round’s drop. Units that desert are chosen at random, but never your aliʻi.</p>
+<div class="scroll"><table id="drop-table">
+<tr><th class="n">Drop</th><th class="n">Puaʻa this round</th><th>And</th></tr>
+<tr data-drop="1"><td class="n">1</td><td class="n">−1</td><td></td></tr>
+<tr data-drop="2"><td class="n">2</td><td class="n">−1</td><td>30% chance that 1 unit deserts</td></tr>
+<tr data-drop="3"><td class="n">3</td><td class="n">−2</td><td>your lua training ground is dismantled</td></tr>
+<tr data-drop="4"><td class="n">4</td><td class="n">−2</td><td>50% chance that 1 unit deserts</td></tr>
+<tr data-drop="5"><td class="n">5</td><td class="n">−2</td><td>70% chance that 1 unit deserts</td></tr>
+<tr data-drop="6"><td class="n">6</td><td class="n">−2</td><td>40% chance that 2 units desert</td></tr>
+<tr data-drop="7"><td class="n">7</td><td class="n">−3</td><td>all your lua desert</td></tr>
+<tr data-drop="8"><td class="n">8</td><td class="n">−3</td><td>80% chance that 2 units desert; 10% chance that your aliʻi is assassinated</td></tr>
+<tr data-drop="9"><td class="n">9</td><td class="n">−3</td><td>60% chance that 3 units desert; 20% chance that your aliʻi is assassinated</td></tr>
+<tr data-drop="10"><td class="n">10 or more</td><td class="n">−4</td><td>80% chance that 3 units desert; 30% chance that your aliʻi is assassinated</td></tr>
+</table></div>
+
+<h2 id="hiring">Makahiki: puaʻa and hiring</h2>
+<div class="side"><figure class="pic"><img src="rules/makahiki.webp" alt="The Makahiki panel: the mana report, hiring, and where the new units go" /><figcaption>A Makahiki: the mana report at the top, then hiring, then where everything goes.</figcaption></figure><div>
+	<p><b>Your puaʻa</b> is 3 for each main moku you hold, and 1 each for Niʻihau and Kahoʻolawe. Add the bonus for your mana level, and take off the penalty if your mana dropped.</p>
+	<p><b>Spend it all.</b> You can’t save puaʻa, and you have to spend it exactly. If you have one left over, hire a pīkoi (3) in place of a pololū (2). If a single puaʻa is all you have, nothing costs 1, so your aliʻi eats the pig.</p>
+	<p><b>Placing new units.</b> Units you hire, and gifts from your mana, go in your own moku. Every moku gets one before any gets a second, and so on. Click a unit in the list, then a moku on the map, or let the game spread them out for you.</p>
+	<p><b>Placing new waʻa.</b> They go on any beach of any moku you hold, as many as you like. If the moku has more than one beach, you choose which.</p>
+	<p>In the picture, Kahekili holds all of Maui. That’s worth 1 mana, which takes him to level 3 and brings him a waʻa. He has 29 puaʻa: 27 from nine moku, and 2 for his mana.</p>
+</div></div>
+
+<h2 id="succession">When an aliʻi dies</h2>
+<p>The round’s mana still counts. Any drop applies, and so does the extra puaʻa, but you get no gifts that round.</p>
+<h3>A new aliʻi</h3>
+<ul>
+	<li>When you hire, choose any <b>lua, maʻa or koa</b> of yours on the board to take over. Units hired this Makahiki can’t be chosen yet.</li>
+	<li>Or wait one round while the new aliʻi “needs more training”. You can do this only once.</li>
+	<li>The new aliʻi takes command at the end of the Makahiki. Your <b>mana starts again at 0</b>, and you can earn all the gifts again.</li>
+</ul>
+<h3>If no one can take over</h3>
+<p>If your aliʻi was killed in battle and you have no lua, maʻa or koa left, some of your moku may go over to the killer. This happens at the end of the Kauwela’s fighting. A moku is at risk only if your units there border the killer’s forces by land, and border none of your other units. Each one goes over on a 50% chance, with its units and beached waʻa. The rest stay loyal. After an assassination, everyone stays loyal.</p>
+<p>You keep playing without an aliʻi: you hold your moku, collect puaʻa, hire and earn mana. A lua, maʻa or koa that you hire can become your aliʻi at the next Makahiki, if it survives.</p>
+
+<h2 id="changes">What has changed</h2>
+<h3>Since version 5.0 (15 December 2026)</h3>
+<ul>
+	<li><b>Beaching puts everyone ashore</b> and takes an empty moku, as one action. No one stays aboard a waʻa on a beach.</li>
+	<li><b>Boarding a beached waʻa is part of launching.</b></li>
+	<li><b>Ranked lists</b> are now a way to share out the moku.</li>
+	<li>Made clearer: in each step all waʻa act before any land force; taking an empty moku doesn’t capture the waʻa beached there; units put ashore in consolidation can’t also march.</li>
+</ul>
+<h3>Since version 4.2 (the board game)</h3>
+<ul>
+	<li>Everyone gives orders at the same time, and they play out in steps. There are no separate naval and land phases.</li>
+	<li>Turn order is set by mana. Players no longer choose their place in it.</li>
+	<li>Standing orders make the choices that 4.2 left until the middle of a battle.</li>
+	<li>There is no retreat once a battle has begun, on land or at sea. Defenders can still withdraw before a landing.</li>
+	<li>Waʻa have a limited number of actions. Attacks are counted for each unit, across land and sea.</li>
+	<li>At sea, units hit on their usual number plus 1, in place of 4.2’s percentages.</li>
+	<li>An aliʻi’s challenge can’t be refused.</li>
+	<li>Battles anywhere count for mana, and not only those where your aliʻi is present. Mana can go below 0.</li>
+	<li>You choose your new aliʻi, whose mana starts at 0. There are no lesser aliʻi.</li>
+	<li>Losing your aliʻi with no one to take over puts only exposed moku at risk, and doesn’t put you out of the game.</li>
+	<li>You win with 24 of all 31 moku. In 4.2 it was 22 of the 29 main moku.</li>
+	<li>Scuttling is a Kauwela order as well as a consolidation one. Weather isn’t used.</li>
+</ul>
+<footer>
+	<p>Aliʻi Ai Moku™ was created by Kalani L. Chapman ©</p>
+</footer>
+</main></div>
+</body>
+</html>

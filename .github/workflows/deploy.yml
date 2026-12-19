@@ -62,7 +62,7 @@ jobs:
       - if: env.SUPABASE_ACCESS_TOKEN != ''
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.7.0 # fixed: looking up the latest can hit GitHub's download limit
       - if: env.SUPABASE_ACCESS_TOKEN != ''
         run: supabase functions deploy game --remote=wjsynbaevahavdpywjnl --use-api --no-verify-jwt --yes
       - if: env.SUPABASE_ACCESS_TOKEN == ''
