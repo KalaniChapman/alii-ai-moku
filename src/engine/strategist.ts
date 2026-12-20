@@ -61,8 +61,36 @@ class View {
 		return (this.at.get(m) ?? []).filter((u) => u.owner !== this.pid);
 	}
 
+	// The board doesn't change while a turn is being planned, so each of these is worked out once
+	private readonly dangersKnown = new Map<string, number[]>();
+	private fleetsKnown: { sea: RegionId; moku: RegionId | null; punch: number }[] | null = null;
+	private readonly afloatKnown = new Map<RegionId, number>();
+
+	// Enemy waʻa that could be used this Kauwela, with the punch of the troops aboard or beside them
+	enemyFleets(): { sea: RegionId; moku: RegionId | null; punch: number }[] {
+		return (this.fleetsKnown ??= Object.values(this.s.waa).flatMap((w) => {
+			if (w.owner === this.pid) return [];
+			const crew = (w.position.state === "sea" ? this.aboard.get(w.id) ?? [] : this.enemies(w.position.moku)).slice(0, WAA_STATS[w.type].capacity);
+			return crew.length ? [{ sea: w.position.sea, moku: w.position.state === "beached" ? w.position.moku : null, punch: punch(countsOf(crew)) }] : [];
+		}));
+	}
+
+	// Enemy units aboard waʻa at sea in a zone
+	enemiesAfloat(z: RegionId): number {
+		let n = this.afloatKnown.get(z);
+		if (n === undefined) {
+			n = 0;
+			for (const w of Object.values(this.s.waa)) if (w.owner !== this.pid && w.position.state === "sea" && w.position.sea === z) n += this.aboard.get(w.id)?.length ?? 0;
+			this.afloatKnown.set(z, n);
+		}
+		return n;
+	}
+
 	// Enemy forces that could attack a moku this Kauwela, strongest first, as their punch
 	dangers(m: RegionId, without?: RegionId): number[] {
+		const key = `${m}|${without ?? ""}`;
+		const known = this.dangersKnown.get(key);
+		if (known) return known;
 		const out: number[] = [];
 		for (const n of landNeighbours(m)) {
 			if (n === without) continue;
@@ -70,13 +98,11 @@ class View {
 			if (e.length) out.push(punch(countsOf(e)));
 		}
 		// waʻa that could land here, at two thirds: landing is hard
-		for (const w of Object.values(this.s.waa)) {
-			if (w.owner === this.pid) continue;
-			const from = w.position.state === "sea" ? this.aboard.get(w.id) ?? [] : this.enemies(w.position.moku);
-			if (!from.length || !moku(m).beaches.some((b) => w.position.sea === b.sea || seaNeighbours(w.position.sea).includes(b.sea))) continue;
-			out.push(punch(countsOf(from.slice(0, WAA_STATS[w.type].capacity))) * 0.66);
-		}
-		return out.sort((a, b) => b - a);
+		const beaches = new Set(moku(m).beaches.map((b) => b.sea));
+		for (const f of this.enemyFleets()) if (beaches.has(f.sea) || seaNeighbours(f.sea).some((z) => beaches.has(z))) out.push(f.punch * 0.66);
+		out.sort((a, b) => b - a);
+		this.dangersKnown.set(key, out);
+		return out;
 	}
 
 	// The chance a force keeps a moku until the round is out
@@ -218,9 +244,7 @@ function pieces(owned: Set<RegionId>): { moku: RegionId[]; border: boolean }[] {
 function reach(v: View, start: RegionId, launching: boolean, force: number, range = BASE_WAA_RANGE): Map<RegionId, RegionId[]> {
 	const clear = (z: RegionId) => {
 		if ((region(z) as { channel?: boolean }).channel) return true;
-		let enemy = 0;
-		for (const o of Object.values(v.s.waa)) if (o.owner !== v.pid && o.position.state === "sea" && o.position.sea === z) enemy += v.aboard.get(o.id)?.length ?? 0;
-		return enemy * 1.6 <= force;
+		return v.enemiesAfloat(z) * 1.6 <= force;
 	};
 	const out = new Map<RegionId, RegionId[]>();
 	if (launching && !clear(start)) return out;
@@ -241,13 +265,10 @@ function reach(v: View, start: RegionId, launching: boolean, force: number, rang
 // ones that could put out with the troops beside them. (No one can be fought in a channel.)
 function seaRisk(v: View, zones: RegionId[], force: number): number {
 	let worst = 0;
-	for (const w of Object.values(v.s.waa)) {
-		if (w.owner === v.pid) continue;
-		const crew = (w.position.state === "sea" ? v.aboard.get(w.id) ?? [] : v.enemies(w.position.moku)).slice(0, WAA_STATS[w.type].capacity);
-		if (!crew.length) continue;
-		const at = w.position.sea;
-		if (zones.some((z) => !(region(z) as { channel?: boolean }).channel && (z === at || seaNeighbours(z).includes(at)))) worst = Math.max(worst, roughWin(punch(countsOf(crew)), force));
+	for (const f of v.enemyFleets()) {
+		if (zones.some((z) => !(region(z) as { channel?: boolean }).channel && (z === f.sea || seaNeighbours(z).includes(f.sea)))) worst = Math.max(worst, f.punch);
 	}
+	worst = worst ? roughWin(worst, force) : 0;
 	return v.t.fear * worst;
 }
 
@@ -309,13 +330,11 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 	};
 
 	const settled = new Set(pieces(owned).filter((x) => !x.border).flatMap((x) => x.moku)); // land with nothing left to take beside it
-	const mates = new Set<string>(); // waʻa that set out from the same beach as the aliʻi's, and so are in its fleet
-
-	// Landings by one waʻa. In the aliʻi's fleet it sails further, and may land, take everyone
+	// Landings by one waʻa. With the aliʻi aboard it sails further, and may land, take everyone
 	// back aboard and land again, with the aliʻi's attacks.
 	const voyages = (w: Waa, at: RegionId | null, f: Unit[], cost: number, found: (plan: Plan) => void) => {
 		const alii = f.some((u) => u.type === "alii");
-		const led = alii || mates.has(w.id);
+		const led = alii;
 		const range = BASE_WAA_RANGE * (led ? moves : 1);
 		const actions = WAA_ACTION_LIMIT + WAA_ACTIONS_PER_MOVE * (led ? moves - 1 : 0);
 		const mostLegs = led ? Math.floor((actions + (at ? 0 : 1)) / 2) : 1;
@@ -366,7 +385,7 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 			const cost = at ? exposure(v, at, all, f) : 0;
 			// troops with nothing to do here can be shipped to a border of ours
 			if (!at || settled.has(at)) {
-				for (const [zone, sail] of reach(v, w.position.sea, !!at, f.length, BASE_WAA_RANGE * (led || mates.has(w.id) ? moves : 1))) {
+				for (const [zone, sail] of reach(v, w.position.sea, !!at, f.length, BASE_WAA_RANGE * (led ? moves : 1))) {
 					for (const r of MOKU) {
 						if (!owned.has(r.id) || settled.has(r.id) || !hasBeach(r.id, zone) || v.enemies(r.id).length) continue;
 						if (led && v.keeps(r.id, punch(countsOf([...(free.get(r.id) ?? []), ...f]))) < 0.85) continue;
@@ -404,11 +423,6 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 			if (plan.path.length) orders.land.push({ units: ids, path: plan.path, fromLanding: ashore! });
 			used.add(plan.waa.id);
 			byPlace.delete(plan.waa.id);
-			// the waʻa beside the aliʻi's are now in its fleet, so can do more
-			if (plan.from && plan.units.some((u) => u.type === "alii")) {
-				const beach = plan.waa.position.sea;
-				for (const w of fleet) if (w.position.state === "beached" && w.position.moku === plan.from && w.position.sea === beach) mates.add(w.id);
-			}
 		} else orders.land.push({ units: ids, path: plan.path });
 		for (const m of places(plan)) if (!owned.has(m)) taken.add(m);
 		if (plan.from) {

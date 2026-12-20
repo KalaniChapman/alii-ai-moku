@@ -179,7 +179,7 @@ describe("waʻa", () => {
 		expect(previewOrders(s, 0, chain).errors.join()).toContain("limit is 3");
 	});
 
-	it("gives waʻa in the aliʻi's fleet 2 more actions per move level (3, 5, 7)", () => {
+	it("gives waʻa going with the aliʻi 2 more actions per move level (3, 5, 7)", () => {
 		const shuttle = (n: number): WaaAction[] => {
 			const out: WaaAction[] = [];
 			for (let i = 0; i < n; i++) out.push(i % 2 === 0 ? { type: "launch" } : { type: "beach", moku: "waialua" });
@@ -187,11 +187,13 @@ describe("waʻa", () => {
 		};
 		const { s, w } = withWaa();
 		const alii = addUnit(s, "alii", 0, { at: "moku", moku: "waialua" });
-		const other = addWaa(s, "waa", 0, { state: "beached", moku: "waialua", sea: "o3" }); // on the same beach: in the fleet
+		// beaching puts the aliʻi ashore, so it has to board again each time
+		const withAlii = (n: number) => shuttle(n).flatMap((a): WaaAction[] => (a.type === "launch" ? [{ type: "embark", moku: "waialua", units: [alii.id] }, a] : [a]));
+		const other = addWaa(s, "waa", 0, { state: "beached", moku: "waialua", sea: "o3" }); // on the same beach, keeping in step
 		const lone = addWaa(s, "waa", 0, { state: "beached", moku: "waianae", sea: "o3" });
 		s.owner["waianae"] = 0;
 		const orders = (n: number, m = n): KauwelaOrders => ({
-			waa: { [w.id]: [{ type: "embark", moku: "waialua", units: [alii.id] }, ...shuttle(n)], [other.id]: shuttle(m) },
+			waa: { [w.id]: withAlii(n), [other.id]: shuttle(m) },
 			land: [],
 		});
 		s.players[0].mana = 0;
@@ -200,11 +202,11 @@ describe("waʻa", () => {
 		s.players[0].mana = 3;
 		expect(previewOrders(s, 0, orders(5)).errors).toEqual([]);
 		expect(previewOrders(s, 0, orders(6, 5)).errors.join()).toContain("limit is 5");
-		expect(previewOrders(s, 0, orders(5, 6)).errors.join()).toContain("limit is 5"); // the fleet waʻa too
+		expect(previewOrders(s, 0, orders(5, 6)).errors.join()).toContain("limit is 3"); // the other going on alone is back to 3
 		s.players[0].mana = 8;
 		expect(previewOrders(s, 0, orders(7)).errors).toEqual([]);
 		expect(previewOrders(s, 0, orders(8, 7)).errors.join()).toContain("limit is 7");
-		// a waʻa outside the fleet keeps 3
+		// a waʻa elsewhere keeps 3
 		const away: KauwelaOrders = { waa: { [lone.id]: [{ type: "launch" }, { type: "beach", moku: "waianae" }, { type: "launch" }, { type: "beach", moku: "waianae" }] }, land: [] };
 		expect(previewOrders(s, 0, away).errors.join()).toContain("limit is 3");
 	});
@@ -317,12 +319,71 @@ describe("waʻa", () => {
 			const { s, w, ids } = setup(null);
 			expect(previewOrders(s, 0, { waa: { [w.id]: [beach, { type: "land", moku: "waianae", units: ids }] }, land: [] }).errors).toEqual([]);
 		});
-		it("a waʻa that beaches beside the one the aliʻi came ashore from still joins its fleet", () => {
-			const { s, w } = setup(0, "alii");
-			const other = addWaa(s, "waa", 0, { state: "sea", sea: "o2" });
-			const p = previewOrders(s, 0, { waa: { [w.id]: [beach], [other.id]: [{ type: "move", to: "o3" }, beach] }, land: [] });
-			expect(p.errors).toEqual([]);
-			expect(p.fleet).toContain(other.id);
+	});
+
+	describe("the aliʻi's bonuses are only for waʻa going with the aliʻi, step by step", () => {
+		const mv = (...z: string[]): WaaAction[] => z.map((to) => ({ type: "move", to }));
+		const at = (mana: number) => {
+			const s = oahuGame();
+			s.players[0].mana = mana;
+			for (const u of Object.values(s.units)) if (u.type === "alii" && u.owner === 0) delete s.units[u.id];
+			const lead = addWaa(s, "waa", 0, { state: "sea", sea: "m3" });
+			addUnit(s, "alii", 0, { at: "waa", waa: lead.id });
+			return { s, lead };
+		};
+		const errors = (s: GameState, waa: KauwelaOrders["waa"]) => previewOrders(s, 0, { waa, land: [] }).errors.join();
+
+		it("sailing: all the way together, but not off alone, nor after only passing by", () => {
+			const { s, lead } = at(3); // 4 sea zones
+			const mate = addWaa(s, "waa", 0, { state: "sea", sea: "m3" });
+			const far = mv("m4", "m2", "m1", "m4");
+			expect(errors(s, { [lead.id]: far, [mate.id]: far })).toBe("");
+			expect(errors(s, { [mate.id]: far, [lead.id]: far })).toBe(""); // whichever is ordered first
+			expect(errors(s, { [mate.id]: far })).toContain("Only waʻa going with the aliʻi");
+			expect(errors(s, { [lead.id]: mv("m4", "m2"), [mate.id]: far })).toContain("used all 2"); // the aliʻi stops; it doesn't
+			expect(errors(s, { [lead.id]: mv("m4", "m2", "m3"), [mate.id]: mv("m4", "m2", "m1") })).toContain("used all 2"); // they part
+			const passing = addWaa(s, "waa", 0, { state: "sea", sea: "m4" });
+			expect(errors(s, { [passing.id]: mv("m3", "m2", "m1") })).toContain("used all 2");
+		});
+
+		it("joining part-way: what it has used already counts", () => {
+			const { s, lead } = at(3);
+			const late = addWaa(s, "waa", 0, { state: "sea", sea: "m1" });
+			// they meet in M2 after the first step, then sail on together
+			expect(errors(s, { [lead.id]: mv("m2", "m1", "m4", "m3"), [late.id]: mv("m2", "m1", "m4", "m3") })).toBe("");
+			expect(errors(s, { [lead.id]: mv("m2", "m1", "m4", "m3"), [late.id]: mv("m2", "m1", "m4", "m3", "m2") })).not.toBe("");
+		});
+
+		it("actions: more than 3 only beside the aliʻi", () => {
+			const { s } = at(3);
+			s.owner["waialua"] = 0;
+			for (const w of Object.keys(s.waa)) delete s.waa[w];
+			for (const u of Object.values(s.units)) if (u.type === "alii" && u.owner === 0) u.location = { at: "moku", moku: "waialua" };
+			const w = addWaa(s, "waa", 0, { state: "beached", moku: "waialua", sea: "o3" });
+			const shuttle: WaaAction[] = [{ type: "launch" }, { type: "beach", moku: "waialua" }, { type: "launch" }, { type: "beach", moku: "waialua" }];
+			expect(errors(s, { [w.id]: shuttle })).toContain("limit is 3"); // the aliʻi stayed on the beach
+		});
+
+		it("attacks: a second landing only where the aliʻi lands too", () => {
+			const second = (together: boolean) => {
+				const { s, lead } = at(5);
+				const mate = addWaa(s, "waa", 0, { state: "sea", sea: "m3" });
+				for (const w of [lead, mate]) for (let i = 0; i < 9; i++) addUnit(s, "koa", 0, { at: "waa", waa: w.id });
+				for (const m of ["kaupo", "hana", "honuaula"]) {
+					s.owner[m] = 1;
+					addUnit(s, "pololu", 1, { at: "moku", moku: m });
+				}
+				const crew = unitsOnWaa(s, mate.id).map((u) => u.id);
+				const led = unitsOnWaa(s, lead.id).map((u) => u.id);
+				const twice = (units: string[], then: string): WaaAction[] => [{ type: "beach", moku: "kaupo" }, { type: "embark", moku: "kaupo", units }, { type: "launch" }, { type: "beach", moku: then }];
+				// the mate lands second at Kaupō, so fights there only if the aliʻi's waʻa didn't win; put it first
+				const t = submitAll(s, { 0: { waa: { [mate.id]: twice(crew, "hana").slice(0, together ? 4 : 3).concat(together ? [] : [{ type: "land", moku: "hana", units: crew }]), [lead.id]: twice(led, together ? "hana" : "kaupo") }, land: [] } });
+				return t;
+			};
+			expect(second(true).owner["hana"]).toBe(0);
+			const apart = second(false);
+			expect(apart.owner["hana"]).toBe(1);
+			expect(apart.log.some((l) => l.text.includes("no attacks left"))).toBe(true);
 		});
 	});
 

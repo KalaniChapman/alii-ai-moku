@@ -87,16 +87,30 @@ describe("Consolidation (the end of the Kauwela)", () => {
 		expect(errors(out.id, { type: "move", to: "o2" }, { type: "beach", moku: "ewa" })).toContain("only one action");
 	});
 
-	it("lets waʻa sail past enemies in consolidation, with no fighting and no captures", () => {
+	it("keeps waʻa out of sea zones with another player's waʻa in them, even empty ones", () => {
 		const s = makahikiGame();
 		const w = addWaa(s, "waa", 0, { state: "sea", sea: "o3" });
 		for (let i = 0; i < 6; i++) addUnit(s, "koa", 0, { at: "waa", waa: w.id });
-		const empty = addWaa(s, "waa", 1, { state: "sea", sea: "o2" });
 		addUnit(s, "pololu", 1, { at: "moku", moku: "kona-oahu" }); // so they stay in the game
-		const t = submitAll2(s, { 0: { waa: { [w.id]: [{ type: "move", to: "o2" }] }, land: [] } });
-		expect(t.waa[w.id].position).toEqual({ state: "sea", sea: "o2" });
-		expect(t.waa[empty.id].owner).toBe(1);
-		expect(t.replay!.frames.flatMap((f) => f.fights ?? [])).toEqual([]);
+		const empty = addWaa(s, "waa", 1, { state: "sea", sea: "o2" });
+		const sail: KauwelaOrders = { waa: { [w.id]: [{ type: "move", to: "o2" }] }, land: [] };
+		expect(previewConsolidation(s, 0, sail).errors.join()).toContain("can't enter O2");
+		// launching counts as entering too
+		const beached = addWaa(s, "waa", 0, { state: "beached", moku: "waialua", sea: "o3" });
+		addWaa(s, "waa", 1, { state: "sea", sea: "o3" });
+		expect(previewConsolidation(s, 0, { waa: { [beached.id]: [{ type: "launch" }] }, land: [] }).errors.join()).toContain("can't enter O3");
+		// if someone gets there first, it stays where it is
+		const t = makahikiGame();
+		const a = addWaa(t, "waa", 0, { state: "sea", sea: "o3" });
+		const b = addWaa(t, "waa", 1, { state: "sea", sea: "kaiwi-channel" });
+		addUnit(t, "pololu", 0, { at: "waa", waa: a.id });
+		addUnit(t, "pololu", 1, { at: "waa", waa: b.id });
+		const both = submitAll2(t, { [t.turnOrder[0]]: { waa: { [t.turnOrder[0] === 0 ? a.id : b.id]: [{ type: "move", to: "o2" }] }, land: [] }, [t.turnOrder[1]]: { waa: { [t.turnOrder[1] === 0 ? a.id : b.id]: [{ type: "move", to: "o2" }] }, land: [] } });
+		const inO2 = [a, b].filter((x) => both.waa[x.id].position.sea === "o2").map((x) => x.owner);
+		expect(inO2).toEqual([t.turnOrder[0]]);
+		expect(both.log.some((l) => l.text.includes("another player got there first"))).toBe(true);
+		expect(both.waa[a.id].owner).toBe(0);
+		void empty;
 	});
 
 	it("lets a waʻa at sea put units ashore in an empty moku, taking it, but not in an occupied one", () => {

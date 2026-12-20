@@ -12,7 +12,7 @@
 //    of theirs. Gifts from mana levels are placed the same way. Then the next round begins.
 
 import { noteSeason } from "./history";
-import { hasBeach, landNeighbours, moku, MOKU } from "./board";
+import { hasBeach, landNeighbours, moku, MOKU, region } from "./board";
 import { manaPhase, promoteUnit } from "./mana";
 import { nextFloat, shuffle, type Rng } from "./rng";
 import { HIREABLE_UNITS, UNIT_STATS, VICTORY_MOKU, WAA_STATS, type UnitType, type WaaType } from "./rules";
@@ -53,7 +53,17 @@ function runConsolidation(state: GameState, orders: Record<PlayerId, KauwelaOrde
 				continue;
 			}
 			// loading at the beach comes free with the one action
-			for (const a of waaSteps(w.position, actions).steps.flat()) if (state.waa[waaId]) doWaaAction(state, w, a, ctx, WAA_STEP);
+			for (const a of waaSteps(w.position, actions).steps.flat()) {
+				if (!state.waa[waaId]) continue;
+				// as on land, no entering a place another player holds: launching and sailing both count
+				const into = a.type === "move" ? a.to : a.type === "launch" ? w.position.sea : null;
+				if (into !== null && Object.values(state.waa).some((o) => o.owner !== pid && o.position.state === "sea" && o.position.sea === into)) {
+					if (strict) fail(ctx, state, `Waʻa ${w.name} can't enter ${region(into).name} in consolidation: another player's waʻa are there`, WAA_STEP);
+					else log(state, `${state.players[pid].name}'s waʻa ${w.name} can't enter ${region(into).name}: another player got there first`, WAA_STEP);
+					continue;
+				}
+				doWaaAction(state, w, a, ctx, WAA_STEP);
+			}
 			if (!strict) backAshore(state, state.waa[waaId]);
 			mark(WAA_STEP, pid);
 		}

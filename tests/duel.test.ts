@@ -417,10 +417,12 @@ describe("attacks and moves (12 Dec)", () => {
 		const a = waaAt(s, "a1", 0, "o2");
 		addUnit(s, "alii", 0, { at: "waa", waa: a });
 		const b = waaAt(s, "b1", 0, "o3");
-		const ok = previewOrders(s, 0, { waa: { [b]: [{ type: "move", to: "o1" }, { type: "move", to: "o2" }, { type: "move", to: "o1" }, { type: "move", to: "o2" }] }, land: [] });
-		expect(ok.errors).toEqual([]); // 2 alone, joins in o2, then 2 more with the fleet
-		const tooFar = previewOrders(s, 0, { waa: { [b]: [{ type: "move", to: "o1" }, { type: "move", to: "o2" }, { type: "move", to: "o1" }, { type: "move", to: "o2" }, { type: "move", to: "o1" }] }, land: [] });
-		expect(tooFar.errors.join()).toContain("moves");
+		const mv = (...z: string[]) => z.map((to) => ({ type: "move" as const, to }));
+		// 2 alone to meet the aliʻi in o2, then 2 more going with it
+		const ok = previewOrders(s, 0, { waa: { [a]: mv("o1", "o2", "o1", "o2"), [b]: mv("o1", "o2", "o1", "o2") }, land: [] });
+		expect(ok.errors).toEqual([]);
+		const alone = previewOrders(s, 0, { waa: { [b]: mv("o1", "o2", "o1") }, land: [] });
+		expect(alone.errors.join()).toContain("moves"); // the aliʻi stays in o2
 	});
 });
 
@@ -434,9 +436,14 @@ describe("joining the aliʻi's fleet (12 Dec)", () => {
 		s.waa["a1"] = { id: "a1", name: "a1", type: "waa", owner: 0, position: { state: "sea", sea: "o2" } } as GameState["waa"][string];
 		addUnit(s, "alii", 0, { at: "waa", waa: "a1" });
 		s.waa["b1"] = { id: "b1", name: "b1", type: "waa", owner: 0, position: { state: "beached", moku: "ewa", sea: "o2" } } as GameState["waa"][string];
-		// launching into o2 joins: then 4 moves
-		const ok = previewOrders(s, 0, { waa: { b1: [{ type: "launch" }, { type: "move", to: "o1" }, { type: "move", to: "o2" }, { type: "move", to: "o1" }, { type: "move", to: "o2" }] }, land: [] });
+		// launching into o2 joins: then 4 moves, going where the aliʻi goes a step later
+		s.waa["c1"] = { id: "c1", name: "c1", type: "waa", owner: 0, position: { state: "beached", moku: "ewa", sea: "o2" } } as GameState["waa"][string];
+		s.units[Object.keys(s.units)[0]].location = { at: "moku", moku: "ewa" };
+		const alii = Object.keys(s.units)[0];
+		const on = (...z: string[]) => z.map((to) => ({ type: "move" as const, to }));
+		const ok = previewOrders(s, 0, { waa: { c1: [{ type: "embark", moku: "ewa", units: [alii] }, { type: "launch" }, ...on("o1", "o2", "o1", "o2")], b1: [{ type: "launch" }, ...on("o1", "o2", "o1", "o2")] }, land: [] });
 		expect(ok.errors).toEqual([]);
+		s.units[alii].location = { at: "waa", waa: "a1" };
 		// the fleet sails away first: b1 launches alone and has only 2
 		const alone = previewOrders(s, 0, { waa: { a1: [{ type: "move", to: "o3" }], b1: [{ type: "launch" }, { type: "move", to: "o1" }, { type: "move", to: "o2" }, { type: "move", to: "o1" }] }, land: [] });
 		expect(alone.errors.join()).toContain("moves");

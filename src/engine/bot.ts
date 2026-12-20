@@ -61,7 +61,8 @@ export function botKauwela(state: GameState, pid: PlayerId): KauwelaOrders {
 // With nowhere of the player's own to land from a sea zone: a neighbouring zone that has one
 export function towardsHome(state: GameState, pid: PlayerId, at: RegionId): RegionId | null {
 	const home = (z: RegionId) => MOKU.some((m) => state.owner[m.id] === pid && hasBeach(m.id, z) && unitsInMoku(state, m.id).every((u) => u.owner === pid));
-	return seaNeighbours(at).find(home) ?? null;
+	const taken = (z: RegionId) => Object.values(state.waa).some((w) => w.owner !== pid && w.position.state === "sea" && w.position.sea === z);
+	return seaNeighbours(at).find((z) => home(z) && !taken(z)) ?? null;
 }
 
 export function botConsolidation(state: GameState, pid: PlayerId): KauwelaOrders {

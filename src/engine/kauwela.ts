@@ -11,13 +11,14 @@
 // Defending never counts. Units out of attacks can still move, by land or sea. Each unit
 // marches one moku (or its aliʻi's moves); landing and sailing don't use land moves. Units
 // may board after marching, and march on after landing.
-// The aliʻi's fleet: the waʻa carrying the aliʻi, and any of the player's waʻa at sea in the
-// same sea zone as it (or beached on the same beach) at the end of an action, from then until
-// the Kauwela ends. Fleet
-// waʻa sail the aliʻi's range (2 × its moves; range already used counts) and their units
-// use the aliʻi's attacks.
+// The aliʻi's fleet (21 Dec 2026): the waʻa that are with the aliʻi, step by step. A waʻa is
+// with the aliʻi for a step if it begins the step where the aliʻi is (the same sea zone, or
+// beached in the same moku) and either stays there or goes where the aliʻi goes in that step.
+// Those steps may use the aliʻi's sailing range (2 × its moves), actions and attacks. A waʻa
+// can join part-way through, and loses the bonuses as soon as it parts from the aliʻi. What
+// it has already used counts throughout.
 // Waʻa actions (decided 12 Dec 2026): 3 per waʻa, plus 2 for each move level of the aliʻi
-// (5 at mana 3, 7 at mana 8) while in the aliʻi's fleet, checked as each action happens.
+// (5 at mana 3, 7 at mana 8) while with the aliʻi, checked step by step.
 // A battle at sea costs no action: the waʻa paid for it with the sea move or launch that
 // brought it there. A fleet that stays put and chooses to fight an arriving enemy pays nothing
 // but the attack (it is defending aggressively).
@@ -49,6 +50,10 @@ export function countsAsAction(a: WaaAction): boolean {
 	return a.type !== "move";
 }
 
+// Why a waʻa has only the usual limit, when its aliʻi could give it more
+const loneNote = (state: GameState, w: Waa, usual: boolean): string =>
+	usual && aliiMoveCount(state.players[w.owner].mana) > 1 ? ". Only waʻa going with the aliʻi, step by step, can do more" : "";
+
 // Group a waʻa's actions into resolution steps. Taking units aboard while beached is part
 // of launching (or of whatever the waʻa does next), so it takes no step of its own and
 // doesn't count against the action limit.
@@ -73,13 +78,13 @@ export function waaSteps(start: WaaPosition, actions: WaaAction[]): { steps: Waa
 }
 
 // Sea zones a waʻa may move this Kauwela: 2, multiplied by the aliʻi's moves when the
-// player's aliʻi is aboard or the waʻa has joined the aliʻi's fleet (checked at each move)
+// waʻa is with the player's aliʻi for this step (`fleet`: those that are)
 export function waaRange(state: GameState, waa: Waa, fleet?: Set<WaaId>): number {
 	return BASE_WAA_RANGE * (inAliiFleet(state, waa, fleet) ? aliiMoveCount(state.players[waa.owner].mana) : 1);
 }
 
 // Actions a waʻa may take this Kauwela: 3, or 3 + 2 per extra aliʻi move (5, 7) when the
-// player's aliʻi is aboard or the waʻa has joined the aliʻi's fleet (checked at each action)
+// waʻa is with the player's aliʻi for this step (`fleet`: those that are)
 export function waaActionLimit(state: GameState, waa: Waa, fleet?: Set<WaaId>): number {
 	const moves = inAliiFleet(state, waa, fleet) ? aliiMoveCount(state.players[waa.owner].mana) : 1;
 	return WAA_ACTION_LIMIT + WAA_ACTIONS_PER_MOVE * (moves - 1);
@@ -89,28 +94,63 @@ function inAliiFleet(state: GameState, waa: Waa, fleet?: Set<WaaId>): boolean {
 	return !!fleet?.has(waa.id) || unitsOnWaa(state, waa.id).some((u) => u.type === "alii" && u.owner === waa.owner);
 }
 
-// Waʻa with the aliʻi's waʻa join its fleet for the rest of the Kauwela: at sea in the same sea
-// zone, or beached together on the same beach. A beached waʻa must launch to join a fleet at sea.
-function together(a: WaaPosition, b: WaaPosition): boolean {
-	if (a.state === "sea" && b.state === "sea") return a.sea === b.sea;
-	if (a.state === "beached" && b.state === "beached") return a.moku === b.moku && a.sea === b.sea;
-	return false;
+// ---- Who is with the aliʻi, step by step ----
+
+export const placeOfWaa = (p: WaaPosition): string => (p.state === "sea" ? `sea:${p.sea}` : `moku:${p.moku}`);
+
+// Where a waʻa will be after a step's actions, if all goes to plan
+function placeAfter(p: WaaPosition, group: WaaAction[] | undefined): string {
+	let at = placeOfWaa(p);
+	for (const a of group ?? []) {
+		if (a.type === "launch") at = `sea:${p.sea}`;
+		else if (a.type === "move") at = `sea:${a.to}`;
+		else if (a.type === "beach") at = `moku:${a.moku}`;
+	}
+	return at;
 }
 
-function joinFleets(state: GameState, ctx: Ctx): void {
-	for (const w of Object.values(state.waa)) {
-		// the aliʻi comes ashore when its waʻa beaches; others that beach beside it still join
-		const ashore = w.position.state === "beached" && ctx.aliiAshoreFrom.has(w.id);
-		if (!ashore && !unitsOnWaa(state, w.id).some((u) => u.type === "alii" && u.owner === w.owner)) continue;
-		ctx.fleet.add(w.id);
-		for (const o of Object.values(state.waa)) {
-			if (o.owner === w.owner && together(o.position, w.position)) ctx.fleet.add(o.id);
+function aliiPlace(state: GameState, pid: PlayerId): string | null {
+	const alii = Object.values(state.units).find((u) => u.type === "alii" && u.owner === pid);
+	if (!alii) return null;
+	if (alii.location.at === "moku") return `moku:${alii.location.moku}`;
+	const w = state.waa[alii.location.waa];
+	return w ? placeOfWaa(w.position) : null;
+}
+
+// Work out, as a step begins, where each aliʻi is and is going, and which waʻa are with it
+function musterFleets(state: GameState, ctx: Ctx, order: PlayerId[], plan: Map<WaaId, WaaAction[][]>, step: number): void {
+	ctx.fleet.clear();
+	ctx.alii.clear();
+	for (const pid of order) {
+		const at = aliiPlace(state, pid);
+		ctx.aliiPlaces.push(at);
+		if (!at) continue;
+		const alii = Object.values(state.units).find((u) => u.type === "alii" && u.owner === pid)!;
+		const mine = Object.values(state.waa).filter((w) => w.owner === pid);
+		const group = (w: Waa) => (ctx.captured.has(w.id) ? undefined : plan.get(w.id)?.[step]);
+		// the waʻa the aliʻi is aboard, or boards in this step
+		const carrier = mine.find((w) => (alii.location.at === "waa" && alii.location.waa === w.id) || group(w)?.some((a) => a.type === "embark" && a.units.includes(alii.id)));
+		const ashore = carrier && group(carrier)?.find((a) => a.type === "land" && a.units.includes(alii.id));
+		const next = ashore ? `moku:${(ashore as { moku: RegionId }).moku}` : carrier ? placeAfter(carrier.position, group(carrier)) : at;
+		ctx.alii.set(pid, { at, next });
+		for (const w of mine) {
+			const from = placeOfWaa(w.position);
+			const to = placeAfter(w.position, group(w));
+			if (from === at && (to === next || to === from)) ctx.fleet.add(w.id);
 		}
 	}
 }
 
-// How many attacks a force may make: its aliʻi's number if the aliʻi is with it (or it sails in
-// the aliʻi's fleet), otherwise 1
+// Attacks for units landing from a waʻa: the aliʻi's number if it's among them, or landing
+// beside them from another waʻa; otherwise 1
+function landingAllowance(state: GameState, ctx: Ctx, w: Waa, units: Unit[], target: RegionId): number {
+	const a = ctx.alii.get(w.owner);
+	const led = units.some((u) => u.type === "alii" && u.owner === w.owner) || (!!a && a.at === placeOfWaa(w.position) && a.next === `moku:${target}`);
+	return led ? aliiAttackCount(state.players[w.owner].mana) : 1;
+}
+
+// How many attacks a force may make: its aliʻi's number if the aliʻi is with it (or its waʻa are
+// with the aliʻi's), otherwise 1
 export function attackAllowance(state: GameState, units: Unit[], carriers: Waa[] = [], fleet?: Set<WaaId>): number {
 	const alii = units.find((u) => u.type === "alii") ?? carriers.flatMap((w) => unitsOnWaa(state, w.id)).find((u) => u.type === "alii" && u.owner === w0owner(carriers));
 	if (alii) return aliiAttackCount(state.players[alii.owner].mana);
@@ -151,8 +191,9 @@ export interface Ctx {
 	cameBySea: Set<UnitId>; // units landed this Kauwela (a march after landing starts from where they came ashore)
 	landMovesUsed: Map<UnitId, number>; // moku marched by each unit this Kauwela
 	attacksUsed: Map<UnitId, number>; // attacks started by each unit this Kauwela
-	fleet: Set<WaaId>; // waʻa in the aliʻi's fleet this Kauwela
-	aliiAshoreFrom: Set<WaaId>; // beached waʻa the aliʻi came ashore from this Kauwela
+	fleet: Set<WaaId>; // waʻa with their aliʻi in this step
+	alii: Map<PlayerId, { at: string; next: string }>; // where each aliʻi is as this step begins, and where it's going
+	aliiPlaces: (string | null)[]; // where the aliʻi is as each step begins (previews: one player)
 	following: Map<WaaId, WaaId>; // waʻa captured at sea this Kauwela, and the waʻa each goes on with
 	captured: Set<WaaId>; // waʻa that changed hands this Kauwela: they take no orders until the next
 	halted: Set<LandMove>; // land moves stopped by contact
@@ -213,7 +254,6 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			if (w.position.state !== "beached") return fail(ctx, state, `${who} is already at sea`, step);
 			const at = w.position;
 			w.position = { state: "sea", sea: at.sea };
-			ctx.aliiAshoreFrom.delete(w.id);
 			// waʻa captured at sea that beached with it put out with it again
 			const prizes = [...ctx.following].filter(([, lead]) => lead === w.id).map(([id]) => state.waa[id])
 				.filter((f) => f && f.owner === pid && f.position.state === "beached" && f.position.moku === at.moku && f.position.sea === at.sea);
@@ -230,7 +270,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			}
 			const used = ctx.movesUsed.get(w.id) ?? 0;
 			const range = waaRange(state, w, ctx.fleet);
-			if (used >= range) return fail(ctx, state, `${who} has used all ${range} of its moves`, step);
+			if (used >= range) return fail(ctx, state, `${who} has used all ${range} of its moves${loneNote(state, w, range === BASE_WAA_RANGE)}`, step);
 			ctx.movesUsed.set(w.id, used + 1);
 			const prizes = followers(state, w, ctx);
 			for (const x of [w, ...prizes]) x.position = { state: "sea", sea: action.to };
@@ -270,7 +310,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 					}
 					return;
 				}
-				if (!canAttack(ctx, aboard, attackAllowance(state, aboard, [w], ctx.fleet))) {
+				if (!canAttack(ctx, aboard, landingAllowance(state, ctx, w, aboard, action.moku))) {
 					log(state, `${who} stays off ${moku(action.moku).name}: those aboard have no attacks left this Kauwela`, step);
 					return;
 				}
@@ -289,7 +329,6 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			const landed = aboard.length ? `, putting ${aboard.length} unit${aboard.length > 1 ? "s" : ""} ashore` : "";
 			log(state, `${who} beaches at ${moku(action.moku).name}${landed}${withPrizes(prizes)}`, step);
 			if (!aboard.length) return;
-			if (aboard.some((u) => u.type === "alii" && u.owner === pid)) ctx.aliiAshoreFrom.add(w.id);
 			for (const u of aboard) {
 				u.location = { at: "moku", moku: action.moku };
 				ctx.cameBySea.add(u.id);
@@ -334,7 +373,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			}
 			if (!ctx.strict && enemyUnitsIn(state, action.moku, pid).length > 0) {
 				const seaId = w.position.sea;
-				if (!canAttack(ctx, units, attackAllowance(state, units, [w], ctx.fleet))) {
+				if (!canAttack(ctx, units, landingAllowance(state, ctx, w, units, action.moku))) {
 					log(state, `${who} can't land at ${moku(action.moku).name}: the units have no attacks left this Kauwela, and stay aboard`, step);
 					return;
 				}
@@ -508,7 +547,7 @@ function doLandStep(state: GameState, pid: PlayerId, move: LandMove, k: number, 
 }
 
 export function newCtx(strict: boolean): Ctx {
-	return { strict, errors: [], movesUsed: new Map(), actionsUsed: new Map(), cameBySea: new Set(), landMovesUsed: new Map(), attacksUsed: new Map(), fleet: new Set(), aliiAshoreFrom: new Set(), following: new Map(), captured: new Set(), halted: new Set(), inland: new Map(), battles: [], reports: [] };
+	return { strict, errors: [], movesUsed: new Map(), actionsUsed: new Map(), cameBySea: new Set(), landMovesUsed: new Map(), attacksUsed: new Map(), fleet: new Set(), alii: new Map(), aliiPlaces: [], following: new Map(), captured: new Set(), halted: new Set(), inland: new Map(), battles: [], reports: [] };
 }
 
 // Snapshot of where everything is, for replaying a resolution one move at a time
@@ -551,7 +590,6 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 	const noteCaptures = () => {
 		for (const w of Object.values(state.waa)) if (startOwner.get(w.id) !== w.owner) ctx.captured.add(w.id);
 	};
-	joinFleets(state, ctx);
 	// One replay frame per waʻa action and per land move, so the replay can show them one by one.
 	// Nothing logged means nothing happened, so no frame.
 	let logFrom = state.log.length;
@@ -567,6 +605,7 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 		logFrom = state.log.length;
 		ctx.battles = [];
 		ctx.reports = [];
+		musterFleets(state, ctx, order, waaPlan, i);
 		for (const pid of order) {
 			for (const waaId of Object.keys(orders[pid]?.waa ?? {})) {
 				const group = waaPlan.get(waaId)?.[i];
@@ -581,19 +620,18 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 						ctx.errors.push(`${step}: waʻa ${w.name} is not yours`);
 						break;
 					}
-					// the action limit, checked as each action happens (joining the fleet raises it)
+					// the action limit, checked as each action happens (being with the aliʻi raises it)
 					const free = action.type === "embark" && w.position.state === "beached";
 					if (countsAsAction(action) && !free) {
 						const used = ctx.actionsUsed.get(w.id) ?? 0;
 						const limit = waaActionLimit(state, w, ctx.fleet);
 						if (used >= limit) {
-							fail(ctx, state, `Waʻa ${w.name} has used all its actions; the limit is ${limit} (sailing between sea zones doesn't count)`, step);
+							fail(ctx, state, `Waʻa ${w.name} has used all its actions; the limit is ${limit} (sailing between sea zones doesn't count)${loneNote(state, w, limit === WAA_ACTION_LIMIT)}`, step);
 							continue;
 						}
 						ctx.actionsUsed.set(w.id, used + 1);
 					}
 					doWaaAction(state, w, action, ctx, step);
-					joinFleets(state, ctx);
 				}
 				if (!strict) backAshore(state, state.waa[waaId]);
 				mark(step, pid);
@@ -625,10 +663,10 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 
 // A player's orders applied to the current board, ignoring everyone else's.
 // Used to validate orders and to preview where things will end up.
-export function previewOrders(state: GameState, pid: PlayerId, orders: KauwelaOrders): { state: GameState; errors: string[]; fleet: WaaId[] } {
+export function previewOrders(state: GameState, pid: PlayerId, orders: KauwelaOrders): { state: GameState; errors: string[]; aliiPlaces: (string | null)[] } {
 	const s = clone({ ...state, log: [], replay: undefined, history: undefined }); // none of these matter to a preview, and they're big
 	const ctx = runKauwela(s, { [pid]: orders }, [pid], true);
-	return { state: s, errors: ctx.errors, fleet: [...ctx.fleet] };
+	return { state: s, errors: ctx.errors, aliiPlaces: [...ctx.aliiPlaces, aliiPlace(s, pid)] };
 }
 
 export function submitKauwela(state: GameState, pid: PlayerId, orders: KauwelaOrders): Result<GameState> {

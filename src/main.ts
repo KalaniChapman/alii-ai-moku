@@ -5,7 +5,7 @@
 import { hasBeach, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
 import { submitForBot } from "./engine/online";
 import {
-	aliiMoveCount, emptyOrders, inlandLimit, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
+	aliiMoveCount, BASE_WAA_RANGE, emptyOrders, inlandLimit, placeOfWaa, WAA_ACTION_LIMIT, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
 	waaActionLimit, withdrawKauwela,
 } from "./engine/kauwela";
 import {
@@ -732,7 +732,7 @@ function estimateText(attackers: Unit[], target: RegionId, landing: boolean): st
 }
 
 // The current player's orders played out on a copy of the board
-function preview(orders: KauwelaOrders): { state: GameState; errors: string[]; fleet?: WaaId[] } {
+function preview(orders: KauwelaOrders): { state: GameState; errors: string[]; aliiPlaces?: (string | null)[] } {
 	if (planner === null) return { state: game, errors: [] };
 	return inKauwela() ? previewOrders(game, planner, orders) : previewConsolidation(game, planner, orders);
 }
@@ -1080,13 +1080,41 @@ function boardChosen(waaId: WaaId, from: RegionId, chosen: typeof picks): void {
 	if (left) windowNote = `${w.name} is full: ${left} unit${left > 1 ? "s" : ""} won't fit.`;
 }
 
+// The aliʻi's extra sailing, actions and attacks are only for waʻa going with the aliʻi, step
+// by step. Would this one be beside the aliʻi as its next step begins? Then it may have them,
+// if it goes on with the aliʻi.
+function besideAlii(waaId: WaaId): Set<WaaId> {
+	const after = navalPreview();
+	const w = after.waa[waaId];
+	const start = game.waa[waaId];
+	if (!inKauwela() || !w || !start) return new Set();
+	const places = preview(draft()).aliiPlaces ?? [];
+	const n = waaSteps(start.position, draft().waa[waaId] ?? []).steps.length;
+	return new Set(places[Math.min(n, places.length - 1)] === placeOfWaa(w.position) ? [waaId] : []);
+}
+
 function waaActionsLeft(waaId: WaaId): number {
 	const after = navalPreview();
 	const w = after.waa[waaId];
 	if (!w) return 0;
 	// in consolidation, sailing a sea zone takes the place of the one action
-	const limit = inKauwela() ? waaActionLimit(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? [])) : 1 - waaMovesPlanned(waaId);
+	const limit = inKauwela() ? waaActionLimit(after, w, besideAlii(waaId)) : 1 - waaMovesPlanned(waaId);
 	return limit - waaActionsPlanned(waaId);
+}
+
+// Could these be added to a waʻa's orders? Tried out on a copy of the board.
+let tried = { key: "", results: new Map<string, boolean>() };
+function couldAdd(waaId: WaaId, extra: WaaAction[]): boolean {
+	const d = draft();
+	const key = JSON.stringify([game.round, planner, d.waa, d.land]);
+	if (tried.key !== key) tried = { key, results: new Map() };
+	const what = JSON.stringify([waaId, extra]);
+	const before = tried.results.get(what);
+	if (before !== undefined) return before;
+	const errors = (waa: KauwelaOrders["waa"]) => preview({ waa, land: d.land }).errors.length;
+	const ok = errors({ ...d.waa, [waaId]: [...(d.waa[waaId] ?? []), ...extra] }) <= errors(d.waa);
+	tried.results.set(what, ok);
+	return ok;
 }
 
 // Where a waʻa could go next, from where its orders so far leave it
@@ -1096,9 +1124,44 @@ function waaDestinations(waaId: WaaId): { seas: RegionId[]; shores: RegionId[] }
 	if (!w || w.owner !== planner) return { seas: [], shores: [] };
 	const at = w.position.sea;
 	const canAct = waaActionsLeft(waaId) > 0;
-	const canSail = inConsolidation() ? canAct && w.position.state === "sea" : waaMovesPlanned(waaId) < waaRange(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? []));
-	if (w.position.state === "beached") return { seas: canAct ? [at, ...(canSail ? seaNeighbours(at) : [])] : [], shores: [] };
-	return { seas: canSail ? [...seaNeighbours(at)] : [], shores: canAct ? MOKU.filter((m) => hasBeach(m.id, at)).map((m) => m.id) : [] };
+	const canSail = inConsolidation() ? canAct && w.position.state === "sea" : waaMovesPlanned(waaId) < waaRange(after, w, besideAlii(waaId));
+	// past the usual limits it can go only where the aliʻi goes; in consolidation, not among enemy waʻa
+	const check = inConsolidation() || waaActionsPlanned(waaId) >= WAA_ACTION_LIMIT || waaMovesPlanned(waaId) >= BASE_WAA_RANGE;
+	const ok = (...extra: WaaAction[]) => !check || couldAdd(waaId, extra);
+	if (w.position.state === "beached") {
+		if (!canAct) return { seas: [], shores: [] };
+		return { seas: [...(ok({ type: "launch" }) ? [at] : []), ...(canSail ? seaNeighbours(at).filter((to) => ok({ type: "launch" }, { type: "move", to })) : [])], shores: [] };
+	}
+	return {
+		seas: canSail ? seaNeighbours(at).filter((to) => ok({ type: "move", to })) : [],
+		shores: canAct ? MOKU.filter((m) => hasBeach(m.id, at)).map((m) => m.id).filter((m) => ok({ type: "beach", moku: m }) || inConsolidation()) : [],
+	};
+}
+
+// The orders that would take a waʻa along with the aliʻi's, step by step, with the units
+// picked to board it (or already aboard). Null if it can't, or they don't start together.
+function followOrders(waaId: WaaId): WaaAction[] | null {
+	const w = game.waa[waaId];
+	const alii = planner === null ? undefined : aliiOf(game, planner);
+	if (!inKauwela() || !w || !alii || draft().waa[waaId]?.length) return null;
+	const lead = Object.entries(draft().waa).find(([id, acts]) => id !== waaId && ((alii.location.at === "waa" && alii.location.waa === id) || acts.some((a) => a.type === "embark" && a.units.includes(alii.id))));
+	const leader = lead && game.waa[lead[0]];
+	if (!lead || !leader || placeOfWaa(leader.position) !== placeOfWaa(w.position) || leader.position.sea !== w.position.sea) return null;
+	let ashore = w.position.state === "beached" ? w.position.moku : null;
+	const crew = ashore ? pickedUnits(waaUnitPool(waaId, "embark", ashore)) : unitsOnWaa(game, waaId).map((u) => u.id);
+	const out: WaaAction[] = [];
+	for (const a of lead[1]) {
+		if (a.type === "launch") {
+			if (ashore && crew.length) out.push({ type: "embark", moku: ashore, units: crew });
+			ashore = null;
+			out.push(a);
+		} else if (a.type === "move") out.push(a);
+		else if (a.type === "beach") {
+			out.push(a);
+			ashore = a.moku;
+		} else if (a.type !== "embark" || !ashore) return null; // stops for units at sea: the two would fall out of step
+	}
+	return out.length && couldAdd(waaId, out) ? out : null;
 }
 
 // Launch with whoever has been picked to go aboard
@@ -1225,7 +1288,7 @@ function waaBody(waaId: WaaId): string {
 	const acts = waaActionsPlanned(waaId);
 	const limit = acts + waaActionsLeft(waaId);
 	const moves = waaMovesPlanned(waaId);
-	const range = inKauwela() ? waaRange(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? [])) : 0;
+	const range = inKauwela() ? waaRange(after, w, besideAlii(waaId)) : 0;
 	const budget = `<p class="stat">${inKauwela() ? `${acts} of ${limit} actions used · sailed ${moves} of ${range}` : `${acts + waaMovesPlanned(waaId)} of 1 used · one action, or sailing one sea zone`}</p>`;
 	let html = voyage;
 	if (w.position.state === "beached") {
@@ -1243,7 +1306,15 @@ function waaBody(waaId: WaaId): string {
 		if (d.shores.length) html += `<h4>Go to the shore at</h4><div class="chips">${chips("go", d.shores)}</div>`;
 		html += d.seas.length || d.shores.length ? `<p class="hint">Or click a highlighted place on the map.</p>` : `<p class="hint">No actions or moves left.</p>`;
 	}
-	html += budget + stackMates(waaId);
+	const follow = followOrders(waaId);
+	if (follow) {
+		const n = follow[0].type === "embark" ? follow[0].units.length : 0;
+		html += `<div class="buttons"><button class="go" data-act="waa-follow">Go with the aliʻi's waʻa${n ? `, with ${n} unit${n > 1 ? "s" : ""}` : ""}</button></div><p class="hint">Gives it the same voyage, step by step.</p>`;
+	}
+	html += budget;
+	const led = besideAlii(waaId).size > 0 && aliiMoveCount(game.players[planner!].mana) > 1 && !cargo.some((u) => u.type === "alii");
+	if (led) html += `<p class="hint">It's beside the aliʻi, so it can do more than 3 actions or 2 sea zones, but only by going where the aliʻi's waʻa goes, step by step.${follow || acts || moves ? "" : " Give the aliʻi's waʻa its orders first."}</p>`;
+	html += stackMates(waaId);
 	if (inKauwela() && !cargo.length && !(w.position.state === "beached" && Object.values(picks).some(Boolean))) html += `<p class="hint">With no units aboard, makaʻāinana sail it. They won't fight: any enemy fleet with units that meets it takes it.</p>`;
 	else if (inKauwela()) {
 		const cur = draft().waaStance?.[waaId] ?? "";
@@ -2251,6 +2322,14 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "waa-launch":
 			if (selectedWaa) launchWaa(selectedWaa);
 			break;
+		case "waa-follow": {
+			const orders = selectedWaa ? followOrders(selectedWaa) : null;
+			if (selectedWaa && orders) {
+				draft().waa[selectedWaa] = structuredClone(orders);
+				picks = {};
+			}
+			break;
+		}
 		case "waa-scuttle":
 			if (selectedWaa) addWaaAction(selectedWaa, { type: "scuttle" });
 			break;
