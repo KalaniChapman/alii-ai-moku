@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 20 December 2026 (rev. 37)
+Last updated: 21 December 2026 (rev. 38)
 
 ## Goal
 
@@ -36,6 +36,12 @@ open a link, submit their orders, and can watch the board at any time.
 | Opening screen | A main menu over a full-window picture: Continue, New game, Online games, Load a saved game, Rules; privacy, usage and sign-out below. Links to a game or an invitation skip it. The side panel keeps "main menu", "rules" and "save to file". The picture is Herb Kawainui Kāne's *Battle at Nuʻuanu Pali* (detail) in Kalani's own copy; it is left out of the public repository (`.gitignore`) until its use is licensed, and the screen shows the game's map without it. | Requested 20 Dec. |
 | Rules document | Version 5.1: `public/rules.html`, opened from the menu, with pictures taken from the game and worked examples with arrows, played through the real engine (`tools/rules_stills.py`) and a PDF made from it (`tools/build_rules_pdf.py`). A test checks its numbers against the engine's. | Requested 20 Dec, replacing the 5.0 PDF. |
 | Capturing waʻa | Entering a moku no one is defending captures any enemy waʻa beached there (by march, landing or consolidation), with the usual mana. A waʻa captured at sea goes on with the waʻa that took it for the rest of the Kauwela: the one that had just arrived, or else the winner's waʻa with the most units aboard. Captured waʻa take no orders until the next Kauwela. | Decided 20 Dec. Before, waʻa in an undefended moku stayed the enemy's, and waʻa captured at sea stayed in the zone where they were taken. |
+| Makaʻāinana | The commoners hold a moku for its last player when all that player's units leave, and sail waʻa that have no units aboard. They never fight. A fleet with no units on any of its waʻa is captured outright by any enemy fleet with units that meets it: no roll, no slipping away, no attack used, whatever either side's stance. Two such fleets always pass by. After a sea battle the winner captures all the loser's waʻa. | Decided 21 Dec, replacing the 4+ capture roll and the spare unit to crew a prize. Before, two empty waʻa "fought", and empty ones could accept battle under their owner's "engage" stance. |
+| Waʻa stacks | A player's waʻa in one place are drawn as one picture: a white disc counts the waʻa, the number at the lower right the units aboard. Pointing lists each by name with its units; clicking a stack asks which. No two waʻa share a name. | Requested 21 Dec. |
+| Sea routes | Planned voyages and replays go round islands (`src/ui/seaPath.ts`: shortest way over water, through the zones ordered). | Requested 21 Dec. |
+| The recap | "Watch the story so far" and "Watch the whole game": the board at the end of each season, pausing on turning points, with a chart of moku held. The history is kept in the game (`src/engine/history.ts`, about 1 KB a season, public facts only). For games begun earlier, who held what is worked back from the log, without unit positions. | Requested 21 Dec. |
+| My games | One list of online games and those in this browser, with finished ones apart. A finished game isn't reopened on returning to the site. Any game can be deleted; one with other people in it is left instead, and the computer takes the seat. | Requested 21 Dec. Needs `supabase/004_leaving_games.sql`. |
+| Which bot stands in | Chosen when leaving or handing over a seat; the host sets the usual one when creating a game, and can change any computer seat later: carefully (holds and defends) or to win (attacks). | Requested 21 Dec. |
 | Scuttling wa'a | A planning order: destroy one of your own beached wa'a | Confirmed 8 Dec. Rare, but lets a defender keep wa'a out of an attacker's hands. |
 | Landing free attack | A full round for the defenders (missile and melee). An aliʻi in it shoots in the free attack and again in the first normal round. | Confirmed 10 Dec. Landing against a prepared defender needs numbers (roughly 1.5× for even odds). |
 | Lua | Improve by round on land: 6+, 5+, 4+, 3+ | Confirmed 10 Dec: rare, late-game units; represents training and stamina. |
@@ -154,7 +160,7 @@ You will need to create these accounts; I can do the rest.
    - The cautious bot still stands in for people who have gone quiet or handed over their seat.
    - Playing against the computer — *done (20 Dec)*: "Play against the computer" on the opening screen, and computer seats in any game on one computer. If no people are left, the computers can be watched a round at a time.
    - Its aliʻi at sea — *done (20 Dec)*: it sails with its troops where that's the best use of them, weighing the risk of being met at sea, and uses the longer range, repeat landings, extra attacks and marches inland its mana brings. Waʻa leaving the same beach count as its fleet. In 120 four-player games between bots, those whose aliʻi could sail won 69 and those whose couldn't 36.
-   - Possible next steps: several forces timed against one moku, and difficulty levels.
+   - Possible next steps: longer-range planning (a goal for each bot, such as an island to complete or a rival to cut down, and moves scored by whether they serve it), several forces timed against one moku, and difficulty levels.
 10. **Polish**
    - Opening screen and illustrated rules — *built 20 Dec*
    - Orders window, new-order highlight, order-to-route highlight, bigger waʻa — *built 17 Dec*

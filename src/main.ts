@@ -12,8 +12,9 @@ import {
 	applyHiringOrder, canHire, costOf, emptyHiring, grantFor, hireCost, pendingConsolidationPlayers, pendingHiringPlayers, placementRoom,
 	placementPool, previewConsolidation, promotionFor, submitConsolidation, submitHiring, validateHiring, withdrawConsolidation, withdrawHiring,
 } from "./engine/makahiki";
+import { mokuHeld, seasonBoard, seasonName, seasonsOf } from "./engine/history";
 import { describeCandidate } from "./engine/mana";
-import { ALII_ESCORT, HIREABLE_UNITS, PLAYER_COLOURS, SETUP_EXTRA_UNITS, SETUP_MAX_EXTRA_PER_MOKU, UNIT_STATS, WAA_STATS, type UnitType, type WaaType } from "./engine/rules";
+import { ALII_ESCORT, HIREABLE_UNITS, PLAYER_COLOURS, SETUP_EXTRA_UNITS, SETUP_MAX_EXTRA_PER_MOKU, UNIT_STATS, VICTORY_MOKU, WAA_STATS, type UnitType, type WaaType } from "./engine/rules";
 import { DEFAULT_STANDING } from "./engine/battles";
 import { DEFAULT_COMBAT_ORDERS, estimateLand, type Estimate } from "./engine/combat";
 import {
@@ -21,11 +22,12 @@ import {
 	withdrawDraft, withdrawSetup,
 } from "./engine/setup";
 import { addUnit, addWaa, aliiOf, clone, mokuOwnedBy, upgradeState, unitsInMoku, unitsOnWaa } from "./engine/state";
-import type { BattleReport, DuelChallenge, GameOptions, GameState, HiringOrder, InvadedResponse, KauwelaOrders, LandMove, NavalStance, PlayerId, ReplayFrame, SetupOrder, StandingOrders, Unit, UnitId, WaaAction, WaaId } from "./engine/types";
+import type { BattleReport, DuelChallenge, GameOptions, GameState, HiringOrder, InvadedResponse, KauwelaOrders, LandMove, NavalStance, PlayerId, ReplayFrame, Season, SetupOrder, StandingOrders, Unit, UnitId, WaaAction, WaaId } from "./engine/types";
 import { makeCloud, type GameProgress, type UsageReport } from "./cloud";
-import { gamesDialog, joinDialog, lobbyDialog, onlinePanel, type GameRow, type GameView, type JoinInfo } from "./ui/onlineView";
+import { gamesDialog, joinDialog, lobbyDialog, onlinePanel, type GameRow, type GameView, type JoinInfo, type LocalRow } from "./ui/onlineView";
+import { seaPath } from "./ui/seaPath";
 import { BattleBox, iconUrl, regionBox } from "./ui/battleView";
-import { beachPoint, fullView, iconFor, labelPoint, renderBoard, startMovers, waaIcon, waaPoint, type Mover, type Route, type ViewBox } from "./ui/boardView";
+import { beachPoint, fullView, iconFor, labelPoint, renderBoard, startMovers, waaIcon, waaPoint, waaStacks, type Mover, type Route, type ViewBox } from "./ui/boardView";
 import "./style.css";
 
 const params = new URLSearchParams(location.search);
@@ -88,6 +90,7 @@ let ngForm = {
 	emails: ["", "", "", "", "", "", ""],
 	remind: "2",
 	takeover: "7",
+	standIn: "careful",
 };
 let newGameOpen = false;
 // The opening screen: the main menu, over everything but the dialogs opened from it
@@ -112,6 +115,7 @@ let sDrafts: Record<PlayerId, SetupDraft> = {}; // starting units being placed
 let handover: PlayerId | null = null; // hot-seat privacy: waiting for this player to take the computer
 let selectedMoku: RegionId | null = null;
 let selectedWaa: WaaId | null = null;
+let stack: { ids: WaaId[]; picks: typeof picks; from: RegionId | null } | null = null; // a stack of waʻa clicked: which one? (picks: units waiting to board)
 let picks: Partial<Record<UnitType, number>> = {};
 let mode:
 	| { kind: "idle" }
@@ -127,6 +131,8 @@ let mode:
 let windowStart: KauwelaOrders | null = null;
 let windowNote: string | null = null; // a one-time remark in the window
 let defenceOpen = false; // "If enemies land here" expanded
+let showFinished = false; // the finished games in "My games"
+let showBots = false; // the computer players in an online game's panel
 let stanceOpen = false; // "If it meets enemy waʻa" expanded
 let confirming = false; // review-and-submit dialog open
 let standingOpen = false; // standing orders section expanded
@@ -144,6 +150,9 @@ let playback: {
 	busy: boolean; // a move is being shown (gliding, sliding or fighting)
 	during: GameState | null; // the board shown while battles play (before their outcome)
 } | null = null;
+// The recap: the whole game so far, a season at a time
+let recap: { seasons: Season[]; i: number; playing: boolean; timer: number | null } | null = null;
+let recapSpeed: Speed = "normal";
 let showBattles = true; // play battles out in the battle box
 let replayMode: ReplayMode = "moves"; // kept between replays
 const view = fullView();
@@ -245,6 +254,47 @@ interface SaveFile {
 	};
 }
 
+// Finished games on this computer go to a list of their own, without the last replay
+const FINISHED_KEY = "alii-ai-moku:finished";
+const FINISHED_MOST = 20;
+
+const sameGame = (a: SaveFile, b: SaveFile) => a.seed === b.seed && a.game.players.map((p) => p.name).join() === b.game.players.map((p) => p.name).join() && JSON.stringify(a.game.log[0]) === JSON.stringify(b.game.log[0]);
+const finishedId = (s: SaveFile) => `f${s.seed}-${s.game.round}-${s.game.log.length}`;
+
+function finishedGames(): SaveFile[] {
+	try {
+		const list = JSON.parse(localStorage.getItem(FINISHED_KEY) ?? "[]") as unknown;
+		return Array.isArray(list) ? list.map((x) => parseSave(JSON.stringify(x))).filter((x): x is SaveFile => typeof x !== "string") : [];
+	} catch {
+		return [];
+	}
+}
+
+// Keep as many as there's room for, newest first. False if not even the newest fits.
+function keepFinished(list: SaveFile[]): boolean {
+	for (let n = Math.min(list.length, FINISHED_MOST); n >= 0; n--) {
+		try {
+			localStorage.setItem(FINISHED_KEY, JSON.stringify(list.slice(0, n)));
+			return n > 0 || !list.length;
+		} catch {
+			// out of space: let the oldest go
+		}
+	}
+	return false;
+}
+
+// Move a finished game to the list, and out of the place for the game in progress
+function fileFinished(save: SaveFile): void {
+	const id = finishedId(save);
+	const list = finishedGames();
+	if (!list.some((x) => finishedId(x) === id)) {
+		const { replay: _, ...rest } = save.game;
+		if (!keepFinished([{ ...save, drafts: undefined, game: rest }, ...list])) return;
+	}
+	const current = storedSave();
+	if (current && sameGame(current, save)) localStorage.removeItem(SAVE_KEY);
+}
+
 let realGame = false; // a game worth saving (not the empty board behind the first new-game screen, nor a quick start)
 let notice: string | null = null; // a one-time message at the top of the panel
 let saveTimer: number | null = null;
@@ -266,6 +316,7 @@ function writeAutosave(): void {
 	saveTimer = null;
 	if (!realGame) return;
 	const data = saveData();
+	if (game.phase.name === "over") return fileFinished(data);
 	try {
 		localStorage.setItem(SAVE_KEY, JSON.stringify(data));
 	} catch {
@@ -514,6 +565,7 @@ function privacyText(): string {
 			<li>Your email address, and when your account was made and last used.</li>
 			<li>For each game you start on one computer: when it started and last changed, the number of players, the setup choices, the rounds reached, and whether it finished. Not the players' names, and not the game itself, which stays in your browser.</li>
 			<li>For online games: the whole game (the names players choose to use, their moves, and how it went), who hosts it and who holds each seat. The game server needs these to run it. Other players see the names used in the game, not email addresses. If a host types in your email address to invite you, it's kept only until you join, the game ends, or the game is cancelled (at most 60 days if it never starts).</li>
+			<li>You can delete an online game, or leave it, under "My games". A game no one else is playing in is deleted completely. If others are playing, they keep the game, and the computer takes your seat.</li>
 			<li>A count of visits to the site: the time, and whether the visitor was signed in. Nothing that identifies anyone.</li>
 		</ul>
 		<h3>Why</h3>
@@ -688,6 +740,7 @@ function preview(orders: KauwelaOrders): { state: GameState; errors: string[]; f
 function resetSelection(): void {
 	selectedMoku = null;
 	selectedWaa = null;
+	stack = null;
 	picks = {};
 	mode = { kind: "idle" };
 	windowNote = null;
@@ -809,6 +862,19 @@ function targetsForMode(): Set<RegionId> {
 	return t;
 }
 
+// The way between two points through these sea zones, round any land: by the middle of each
+// border crossed when there are several zones
+function voyage(from: [number, number], to: [number, number], seas: RegionId[]): [number, number][] {
+	const pts: [number, number][] = [from];
+	// sailing through three or more zones could take different ways round an island: hold to the order given
+	for (let i = 1; i < seas.length - 1; i++) {
+		const gate = sea(seas[i - 1]).gates[seas[i]];
+		if (gate) pts.push(...seaPath(pts[pts.length - 1], gate, [seas[i - 1], seas[i]]).slice(1));
+	}
+	pts.push(...seaPath(pts[pts.length - 1], to, seas.slice(-2)).slice(1));
+	return pts;
+}
+
 function routes(): Route[] {
 	if (planner === null || handover !== null || inDraft() || inSetup()) return [];
 	const out: Route[] = [];
@@ -822,17 +888,24 @@ function routes(): Route[] {
 	for (const [waaId, actions] of Object.entries(draft().waa)) {
 		const w = game.waa[waaId];
 		if (!w) continue;
-		const pts: [number, number][] = [waaPoint(game, w)];
+		const stops: { p: [number, number]; seas: RegionId[] }[] = []; // each stop, and the seas sailed to it
+		const { state: after, planned } = planView();
 		let seaId = w.position.sea;
+		let seas: RegionId[] = [seaId];
 		for (const a of actions) {
-			if (a.type === "launch") pts.push(labelPoint(seaId));
-			else if (a.type === "move") {
-				const gate = sea(seaId).gates[a.to];
-				if (gate) pts.push(gate);
-				seaId = a.to;
-				pts.push(labelPoint(seaId));
-			} else if (a.type === "beach") pts.push(beachPoint(a.moku, seaId));
+			if (a.type === "move") seas.push((seaId = a.to));
+			else if (a.type === "beach") {
+				stops.push({ p: beachPoint(a.moku, seaId), seas });
+				seas = [seaId];
+			}
 		}
+		const end = after.waa[waaId];
+		// still at sea: the line goes to where it's drawn
+		if (end?.position.state === "sea") stops.push({ p: waaPoint(after, end, planned), seas });
+		else if (end && stops.length) stops[stops.length - 1].p = waaPoint(after, end, planned);
+		const pts: [number, number][] = [waaPoint(game, w)];
+		for (const s of stops) pts.push(...voyage(pts[pts.length - 1], s.p, s.seas).slice(1));
+		if (pts.length < 2) continue;
 		out.push({ key: `waa:${waaId}`, colour, points: pts, dashed: true });
 	}
 	return out;
@@ -877,7 +950,7 @@ function addWaaAction(waaId: WaaId, action: WaaAction): void {
 }
 
 function onRegionClick(id: RegionId): void {
-	if (playback || confirming || newGameOpen || handover !== null) return;
+	if (playback || recap || confirming || newGameOpen || handover !== null) return;
 	if (inDraft() && planner !== null && !isSubmitted(planner)) {
 		toggleRank(id);
 		return draw();
@@ -912,22 +985,56 @@ function onRegionClick(id: RegionId): void {
 	draw();
 }
 
-function onWaaClick(id: WaaId): void {
-	if (playback || confirming || newGameOpen || handover !== null) return;
-	const chosen = pickedHere().length ? { ...picks } : null;
+// A waʻa, or a stack of them, clicked on the map. With several, the window asks which.
+function onWaaClick(ids: WaaId[]): void {
+	if (playback || recap || confirming || newGameOpen || handover !== null) return;
+	const chosen = pickedHere().length ? { ...picks } : {};
 	const from = selectedMoku;
+	resetSelection();
+	stack = { ids, picks: chosen, from };
+	if (ids.length === 1) return chooseWaa(ids[0]);
+	openWindow();
+	draw();
+}
+
+function chooseWaa(id: WaaId): void {
+	const waiting = stack;
 	resetSelection();
 	selectedWaa = id;
 	openWindow();
-	if (chosen && from) boardChosen(id, from, chosen);
+	if (waiting?.from && Object.keys(waiting.picks).length) boardChosen(id, waiting.from, waiting.picks);
 	draw();
+}
+
+// Which of the waʻa in a stack? Each with its name, who's aboard, and whether it has orders
+function stackBody(ids: WaaId[]): string {
+	const after = navalPreview();
+	const mine = game.waa[ids[0]]?.owner === planner;
+	const rows = ids.map((id) => {
+		const w = after.waa[id] ?? game.waa[id];
+		if (!w) return "";
+		const crew = unitsOnWaa(after.waa[id] ? after : game, id);
+		const orders = draft().waa[id]?.length ? " · has orders" : "";
+		const text = `<b>${esc(w.name)}${w.type === "peleleu" ? " (peleleu)" : ""}</b><span>${crew.length}/${WAA_STATS[w.type].capacity} aboard${crew.length ? `: ${tally(crew)}` : ""}${orders}</span>`;
+		return mine ? `<button class="choice" data-act="open-waa" data-waa="${id}">${text}</button>` : `<p class="choice still">${text}</p>`;
+	}).join("");
+	const waiting = stack && Object.values(stack.picks).some(Boolean);
+	return (mine ? `<p>${waiting ? "Which waʻa should they board?" : "Which waʻa?"}</p>` : `<p class="hint">They belong to ${esc(game.players[game.waa[ids[0]].owner].name)}.</p>`) + rows;
+}
+
+// The player's other waʻa where this one is, to go straight to them
+function stackMates(waaId: WaaId): string {
+	const { state: after, planned } = planView();
+	const ids = waaStacks(after, planned).find((s) => s.waa.some((w) => w.id === waaId))?.waa.map((w) => w.id) ?? [];
+	if (ids.length < 2) return "";
+	return `<h4>Also here</h4><div class="chips">${ids.filter((id) => id !== waaId).map((id) => `<button class="chip" data-act="open-waa" data-waa="${id}"><i class="ic ic-waa"></i>${esc(after.waa[id].name)} <span class="stat">${unitsOnWaa(after, id).length}/${WAA_STATS[after.waa[id].type].capacity}</span></button>`).join("")}</div>`;
 }
 
 // ---------- the orders window ----------
 // Click a moku or a waʻa and its window opens at the lower left of the map. The map stays
 // live: places the units or the waʻa can go are highlighted, and clicking one gives the order.
 
-const canPlan = () => planner !== null && handover === null && !playback && (inKauwela() || inConsolidation()) && !isSubmitted(planner);
+const canPlan = () => planner !== null && handover === null && !playback && !recap && (inKauwela() || inConsolidation()) && !isSubmitted(planner);
 
 function openWindow(): void {
 	windowNote = null;
@@ -1065,6 +1172,7 @@ function ordersWindow(): string {
 
 function windowBody(): { title: string; html: string } | null {
 	if (mode.kind === "path") return { title: mode.fromLanding ? `Marching on from ${moku(mode.from).name}` : `March from ${moku(mode.from).name}`, html: pathBody(mode) };
+	if (stack && game.waa[stack.ids[0]]) return { title: `${stack.ids.length} waʻa`, html: stackBody(stack.ids) };
 	if (selectedWaa && game.waa[selectedWaa]) return { title: `Waʻa ${esc(game.waa[selectedWaa].name)}`, html: waaBody(selectedWaa) };
 	if (selectedMoku && region(selectedMoku).kind === "moku") return { title: moku(selectedMoku).name, html: mokuBody(selectedMoku) };
 	return null;
@@ -1134,8 +1242,9 @@ function waaBody(waaId: WaaId): string {
 		if (d.shores.length) html += `<h4>Go to the shore at</h4><div class="chips">${chips("go", d.shores)}</div>`;
 		html += d.seas.length || d.shores.length ? `<p class="hint">Or click a highlighted place on the map.</p>` : `<p class="hint">No actions or moves left.</p>`;
 	}
-	html += budget;
-	if (inKauwela()) {
+	html += budget + stackMates(waaId);
+	if (inKauwela() && !cargo.length && !(w.position.state === "beached" && Object.values(picks).some(Boolean))) html += `<p class="hint">With no units aboard, makaʻāinana sail it. They won't fight: any enemy fleet with units that meets it takes it.</p>`;
+	else if (inKauwela()) {
 		const cur = draft().waaStance?.[waaId] ?? "";
 		const opts: [string, string][] = [["", `Standing order (${NAVAL_LABEL[standing().navalStance].toLowerCase()})`], ...Object.entries(NAVAL_LABEL)];
 		html += `<details class="ow-more" data-more="stance" ${stanceOpen ? "open" : ""}><summary>If it meets enemy waʻa: ${cur ? NAVAL_LABEL[cur as NavalStance].toLowerCase() : "standing order"}</summary>${select("set-waa-stance", `data-waa="${waaId}"`, opts, cur)}</details>`;
@@ -1249,7 +1358,7 @@ type Replay = NonNullable<GameState["replay"]>;
 
 // Show one of the online dialogs, or nothing
 function onlineModal(): string {
-	if (onlineDialog === "games") return gamesDialog(gameRows, onlineError, onlineBusy);
+	if (onlineDialog === "games") return gamesDialog({ games: cloud?.email() ? gameRows : [], local: localRows(), error: onlineError, busy: onlineBusy, confirm: onlineConfirm, signedIn: cloud ? !!cloud.email() : null, showFinished });
 	if (joining) return joinDialog(joining, onlineBusy);
 	if (onlineDialog === "opening") {
 		return `<div class="dialog" role="dialog" aria-modal="true"><h2>Online game</h2>${onlineError ? `<div class="errors"><p>${esc(onlineError)}</p></div><div class="dialog-buttons"><button data-act="og-close">Close</button>${cloud?.email() ? `<button class="primary" data-act="og-list">My games</button>` : ""}</div>` : `<p class="hint">Opening the game…</p>`}</div>`;
@@ -1315,7 +1424,12 @@ function leaveOnline(): void {
 	endPlayback();
 	dropOnline();
 	const save = storedSave();
-	if (save) return applySave(save);
+	if (save && save.game.phase.name !== "over") return applySave(save);
+	emptyTable();
+}
+
+// No game being shown: an empty board behind the menu
+function emptyTable(): void {
 	game = newGame(NAMES.slice(0, 4), 1, { deal: "ranked", placement: "players", hotseatPrivacy: false });
 	realGame = false;
 	menuOpen = true;
@@ -1349,10 +1463,12 @@ async function showOnline(v: GameView, key: string | null, opening: boolean): Pr
 		joining = null;
 		infoDialog = null;
 		resetSelection();
-		showAddress(`game=${id}${key ? `&key=${key}` : ""}`);
+		// a finished game isn't opened again just by coming back to the site
+		showAddress(v.status === "over" && !key ? "" : `game=${id}${key ? `&key=${key}` : ""}`);
 	}
 	const turned = opening || online?.turn !== v.turn;
 	const old = game.replay;
+	if (!opening && v.status === "over" && !key) showAddress("");
 	online = v;
 	onlineKey = key;
 	onlineDialog = null;
@@ -1448,7 +1564,7 @@ async function submitOnline(order: unknown): Promise<void> {
 
 // Has anything changed? Not while I'm watching a replay or in the middle of a request.
 async function checkOnline(keepError = false): Promise<void> {
-	if (!online || onlineBusy || playback || checking || menuOpen) return;
+	if (!online || onlineBusy || playback || recap || checking || menuOpen) return;
 	const { id, version } = online;
 	const key = onlineKey;
 	checking = true;
@@ -1480,7 +1596,8 @@ async function openGames(): Promise<void> {
 	onlineDialog = "games";
 	newGameOpen = false;
 	joining = null;
-	onlineError = null;
+	onlineError = onlineConfirm = null;
+	if (!cloud?.email()) return draw(); // only the games in this browser
 	onlineBusy = true;
 	draw();
 	const r = await ask<{ games: GameRow[] }>({ action: "list" });
@@ -1488,6 +1605,64 @@ async function openGames(): Promise<void> {
 	if (failed(r)) onlineError = r.error;
 	else gameRows = r.games;
 	draw();
+}
+
+// The games kept in this browser: the one in progress, and finished ones
+function localRows(): LocalRow[] {
+	if (saveTimer !== null) {
+		clearTimeout(saveTimer);
+		writeAutosave(); // up to the last change
+	}
+	const current = storedSave();
+	return [
+		...(current && current.game.phase.name !== "over" ? [{ id: "here", text: describeSave(current), finished: false }] : []),
+		...finishedGames().map((s) => {
+			const w = s.game.phase.name === "over" ? s.game.phase.winner : null;
+			return { id: finishedId(s), text: `${describeSave(s).replace(": finished", `: ${w === null ? "finished" : `${s.game.players[w].name} won`} in round ${s.game.round}`)}`, finished: true };
+		}),
+	];
+}
+
+function openLocal(id: string): void {
+	const save = id === "here" ? storedSave() : finishedGames().find((s) => finishedId(s) === id);
+	onlineDialog = null;
+	onlineConfirm = null;
+	if (!save) return;
+	applySave(save);
+	menuOpen = false;
+	notice = null;
+}
+
+function deleteLocal(id: string): void {
+	onlineConfirm = null;
+	const gone = id === "here" ? storedSave() : finishedGames().find((s) => finishedId(s) === id);
+	if (id === "here") localStorage.removeItem(SAVE_KEY);
+	else keepFinished(finishedGames().filter((s) => finishedId(s) !== id));
+	// if it's the one on the board, clear the board, or it would be saved again
+	if (gone && realGame && !online && sameGame(saveData(), gone)) {
+		endPlayback();
+		emptyTable();
+	}
+}
+
+// Delete an online game, or leave it to the others
+async function deleteOnline(id: string, bold: boolean): Promise<void> {
+	onlineBusy = true;
+	onlineError = null;
+	draw();
+	const r = await ask<{ done: string }>({ action: "leave", id, bold });
+	onlineBusy = false;
+	if (failed(r)) {
+		onlineError = r.error;
+		return draw();
+	}
+	try {
+		localStorage.removeItem(draftsKey(id));
+	} catch {
+		// storage blocked: nothing was kept
+	}
+	if (online?.id === id) leaveOnline();
+	await openGames();
 }
 
 async function createOnline(): Promise<void> {
@@ -1503,7 +1678,7 @@ async function createOnline(): Promise<void> {
 	draw();
 	const r = await ask<GameView>({
 		action: "create", title: f.title, deal: f.deal, placement: f.placement,
-		remindDays: Number(f.remind) || null, takeoverDays: Number(f.takeover) || null,
+		remindDays: Number(f.remind) || null, takeoverDays: Number(f.takeover) || null, standIn: f.standIn,
 		seats: settings.names.map((name, i) => ({ name, colour: settings.colours[i], kind: f.kinds[i], email: f.kinds[i] === "invite" ? f.emails[i].trim() : "" })),
 	});
 	onlineBusy = false;
@@ -1831,6 +2006,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			break;
 		case "menu":
 			if (playback?.playing) handleAction("pb-play", {}); // a replay waits
+			if (recap?.playing) handleAction("rc-play", {});
 			menuOpen = true;
 			menuError = null;
 			break;
@@ -1838,6 +2014,9 @@ function handleAction(act: string, data: DOMStringMap): void {
 			menuOpen = false;
 			notice = null;
 			void checkOnline(); // anything that happened meanwhile
+			break;
+		case "menu-kept":
+			openLocal("here");
 			break;
 		case "menu-online":
 			void openGames();
@@ -2058,12 +2237,15 @@ function handleAction(act: string, data: DOMStringMap): void {
 			onRegionClick(data.id!);
 			return;
 		case "board":
-			onWaaClick(data.waa!);
+			onWaaClick([data.waa!]);
 			return;
 		case "open-waa":
-			picks = {};
-			mode = { kind: "idle" };
-			onWaaClick(data.waa!);
+			if (stack) chooseWaa(data.waa!);
+			else {
+				picks = {};
+				mode = { kind: "idle" };
+				onWaaClick([data.waa!]);
+			}
 			return;
 		case "waa-launch":
 			if (selectedWaa) launchWaa(selectedWaa);
@@ -2234,11 +2416,39 @@ function handleAction(act: string, data: DOMStringMap): void {
 			if (nextReplay()) return;
 			void checkOnline(); // anything that happened while watching
 			break;
+		case "rc-open":
+			startRecap();
+			break;
+		case "rc-close":
+			stopRecap();
+			nextPlanner();
+			void checkOnline(); // anything that happened while watching
+			break;
+		case "rc-go":
+			goToSeason(Number(data.i));
+			break;
+		case "rc-prev":
+			goToSeason((recap?.i ?? 0) - 1);
+			break;
+		case "rc-next":
+			goToSeason((recap?.i ?? 0) + 1);
+			break;
+		case "rc-play":
+			if (!recap) break;
+			recap.playing = !recap.playing;
+			if (recap.playing && recap.i >= recap.seasons.length - 1) recap.i = 0; // again, from the start
+			nextSeason();
+			break;
+		case "rc-speed":
+			recapSpeed = data.speed as Speed;
+			nextSeason();
+			break;
 		case "pb-watch":
 			rewatching = planner;
 			startPlayback();
 			return;
 		case "new-game":
+			onlineDialog = null;
 			newGameOpen = true;
 			ngForm.error = "";
 			break;
@@ -2289,6 +2499,15 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "og-confirm":
 			onlineConfirm = data.what || null;
 			break;
+		case "og-delete":
+			void deleteOnline(data.id!, data.bold === "1");
+			return;
+		case "local-open":
+			openLocal(data.id!);
+			break;
+		case "local-del":
+			deleteLocal(data.id!);
+			break;
 		case "og-copy":
 			void copyText(data.text!, data.what!);
 			return;
@@ -2305,7 +2524,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			void cancelOnline();
 			return;
 		case "og-computer":
-			void askOnline({ action: "computer", seat: Number(data.seat), on: data.on === "1" });
+			void askOnline({ action: "computer", seat: Number(data.seat), on: data.on === "1", ...(data.bold !== undefined ? { bold: data.bold === "1" } : {}) });
 			return;
 		case "og-notify":
 			void askOnline({ action: "notify", on: !online?.notify });
@@ -2345,6 +2564,7 @@ function snapView(): void {
 function startPlayback(): void {
 	const all = game.replay?.frames;
 	if (!all?.length) return;
+	stopRecap();
 	cancelReplayWork();
 	Object.assign(view, fullView()); // watch the whole board
 	playback = { all, frames: framesFor(all, replayMode), i: 0, moveI: 0, playing: true, speed: playback?.speed ?? "normal", timer: null, token: 0, battle: null, busy: false, during: null };
@@ -2421,6 +2641,7 @@ function holdFor(f: ReplayFrame, speed: Speed): number {
 }
 
 function endPlayback(): void {
+	stopRecap();
 	cancelReplayWork();
 	if (playback) Object.assign(view, fullView());
 	playback = null;
@@ -2650,28 +2871,141 @@ function transition(prev: GameState, cur: GameState): { base: GameState; movers:
 	}
 	for (const w of Object.values(cur.waa)) {
 		const before = prev.waa[w.id];
-		if (!before || JSON.stringify(before.position) === JSON.stringify(w.position)) continue;
+		if (!before) continue;
+		if (JSON.stringify(before.position) === JSON.stringify(w.position)) {
+			// one captured where it lies changes colour once the captor has arrived
+			base.waa[w.id].owner = before.owner;
+			continue;
+		}
 		delete base.waa[w.id];
 		const cargo = unitsOnWaa(cur, w.id).length;
-		groups.set(`waa:${w.id}`, { icon: waaIcon(w.type), colour: cur.players[w.owner].colour, from: waaPoint(prev, before), to: waaPoint(cur, w), count: cargo });
+		const from = waaPoint(prev, before);
+		const to = waaPoint(cur, w);
+		const key = `waa:${before.owner}:${from}:${to}`;
+		const g = groups.get(key);
+		if (g) {
+			g.count += cargo;
+			g.waa!++;
+			if (w.type === "peleleu") g.icon = waaIcon(w.type);
+		} else {
+			const seas = before.position.sea === w.position.sea ? [w.position.sea] : [before.position.sea, w.position.sea];
+			groups.set(key, { icon: waaIcon(w.type), colour: cur.players[before.owner].colour, from, to, via: voyage(from, to, seas), count: cargo, waa: 1 });
+		}
 	}
 	// cargo of a moving waʻa travels with it
 	for (const u of Object.values(base.units)) if (u.location.at === "waa" && !base.waa[u.location.waa]) delete base.units[u.id];
 	return { base, movers: [...groups.values()] };
 }
 
+// ---------- the recap ----------
+// The board at the end of every season, one after another, with the turning points picked
+// out. It uses the history kept in the game, so it works part-way through as well.
+
+const RECAP: Record<Speed, { season: number; mark: number }> = { slow: { season: 1800, mark: 2400 }, normal: { season: 1000, mark: 1600 }, fast: { season: 500, mark: 800 } };
+
+const canRecap = () => !playback && !recap && (game.phase.name === "over" || game.round >= 2 || inConsolidation() || inHiring());
+
+function startRecap(): void {
+	const seasons = seasonsOf(game);
+	if (!seasons.length) return;
+	resetSelection();
+	Object.assign(view, fullView());
+	recap = { seasons, i: 0, playing: true, timer: null };
+	nextSeason();
+}
+
+function stopRecap(): void {
+	if (recap?.timer) clearTimeout(recap.timer);
+	recap = null;
+}
+
+// Wait on this season, longer if something happened, then go on to the next
+function nextSeason(): void {
+	const r = recap;
+	if (!r) return;
+	if (r.timer) clearTimeout(r.timer);
+	r.timer = null;
+	if (!r.playing) return;
+	const pace = RECAP[recapSpeed];
+	r.timer = window.setTimeout(() => {
+		if (recap !== r || !r.playing) return;
+		if (r.i >= r.seasons.length - 1) r.playing = false;
+		else r.i++;
+		draw();
+		nextSeason();
+	}, pace.season + Math.min(3, r.seasons[r.i].marks.length) * pace.mark);
+}
+
+function goToSeason(i: number): void {
+	if (!recap) return;
+	recap.i = Math.max(0, Math.min(recap.seasons.length - 1, i));
+	recap.playing = false;
+	nextSeason();
+}
+
+// Moku held by each player, season by season. Clicking it goes to that season.
+function recapChart(): string {
+	const { seasons, i } = recap!;
+	const [W, H, L, R, T, B] = [292, 150, 20, 8, 8, 18];
+	const x = (n: number) => L + (seasons.length > 1 ? (n * (W - L - R)) / (seasons.length - 1) : 0);
+	const top = Math.max(VICTORY_MOKU, ...seasons.flatMap((s) => game.players.map((p) => mokuHeld(s, p.id))));
+	const y = (n: number) => H - B - (n * (H - T - B)) / top;
+	const lines = game.players.map((p) => `<polyline points="${seasons.map((s, n) => `${x(n).toFixed(1)},${y(mokuHeld(s, p.id)).toFixed(1)}`).join(" ")}" style="stroke:${p.colour}"><title>${esc(p.name)}</title></polyline>`).join("");
+	const dots = game.players.map((p) => `<circle cx="${x(i)}" cy="${y(mokuHeld(seasons[i], p.id))}" r="3.5" style="fill:${p.colour}" />`).join("");
+	const marks = seasons.map((s, n) => (s.marks.some((m) => m.kind !== "lead") ? `<path class="rc-mark" d="M ${x(n)} ${H - B + 3} l 3 5 h -6 z" />` : "")).join("");
+	const each = (W - L - R) / Math.max(1, seasons.length - 1);
+	const hits = seasons.map((s, n) => `<rect class="rc-hit" data-act="rc-go" data-i="${n}" x="${x(n) - each / 2}" y="0" width="${each}" height="${H}"><title>${seasonName(s)}</title></rect>`).join("");
+	const rounds = seasons[seasons.length - 1].round;
+	return `<svg class="rc-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Moku held by each player over the game">
+		<line class="rc-axis" x1="${L}" y1="${y(0)}" x2="${W - R}" y2="${y(0)}" /><line class="rc-win" x1="${L}" y1="${y(VICTORY_MOKU)}" x2="${W - R}" y2="${y(VICTORY_MOKU)}" />
+		<text x="${L - 4}" y="${y(0) + 3}" text-anchor="end">0</text><text x="${L - 4}" y="${y(VICTORY_MOKU) + 3}" text-anchor="end">${VICTORY_MOKU}</text>
+		<line class="rc-now" x1="${x(i)}" y1="${T}" x2="${x(i)}" y2="${H - B}" />${lines}${dots}${marks}
+		<text x="${W - R}" y="${H - 2}" text-anchor="end">round ${rounds}</text>${hits}</svg>`;
+}
+
+function recapPanel(): string {
+	const r = recap!;
+	const s = r.seasons[r.i];
+	const last = r.i === r.seasons.length - 1;
+	const held = game.players.map((p) => ({ p, n: mokuHeld(s, p.id) })).sort((a, b) => b.n - a.n);
+	const highlights = r.seasons.flatMap((x, n) => x.marks.filter((m) => m.kind !== "lead").map((m) => `<li><button class="link" data-act="rc-go" data-i="${n}">${x.stage === "start" ? "Start" : `Round ${x.round}`}</button> ${esc(m.text)}</li>`));
+	return `<div class="panel playback recap"><h2>${game.phase.name === "over" ? "The whole game" : "The story so far"}</h2>
+		<p class="step-no">${seasonName(s)}</p>
+		<div class="pb-controls">
+			<button data-act="rc-prev" ${r.i === 0 ? "disabled" : ""} title="Previous season">◀</button>
+			<button data-act="rc-play">${r.playing ? "Pause" : last ? "Replay" : "Play"}</button>
+			<button data-act="rc-next" ${last ? "disabled" : ""} title="Next season">▶</button>
+			<span class="speeds">${(Object.keys(SPEEDS) as Speed[]).map((v) => `<button class="speed ${recapSpeed === v ? "on" : ""}" data-act="rc-speed" data-speed="${v}">${v}</button>`).join("")}</span>
+		</div>
+		<h3>Moku held</h3>${recapChart()}
+		<ol class="players rc-held">${held.map(({ p, n }) => `<li><span class="swatch" style="background:${p.colour}"></span>${esc(p.name)} <span class="stat">${s.out.includes(p.id) ? "out" : `${n} moku${s.mana ? ` · mana ${s.mana[p.id]}` : ""}`}</span></li>`).join("")}</ol>
+		${s.units === undefined ? `<p class="hint">This game began before full histories were kept, so its early rounds show who held each moku, but not the units.</p>` : ""}
+		<button class="primary" data-act="rc-close">${last ? "Close" : "Stop watching"}</button>
+		${highlights.length ? `<h3>Highlights</h3><ul class="rc-list">${highlights.join("")}</ul>` : ""}</div>`;
+}
+
+// The season and what happened in it, written over the map
+function drawCaption(): void {
+	const el = document.getElementById("caption")!;
+	const s = recap && !menuOpen ? recap.seasons[recap.i] : null;
+	el.innerHTML = s ? `<p class="rc-when">${seasonName(s)}</p>${s.marks.map((m) => `<p class="rc-${m.kind}">${esc(m.text)}</p>`).join("")}` : "";
+	el.classList.toggle("open", s !== null);
+}
+
 // ---------- rendering ----------
 
-function drawBoard(state: GameState, extra: { planned?: Set<string>; movers?: Mover[]; battles?: RegionId[] } = {}): void {
+function drawBoard(state: GameState, extra: { planned?: Set<string>; movers?: Mover[]; battles?: RegionId[]; marks?: RegionId[] } = {}): void {
+	const watching = playback !== null || recap !== null;
 	document.getElementById("board")!.replaceChildren(
 		renderBoard(state, {
 			planned: extra.planned,
 			battles: extra.battles,
 			movers: extra.movers,
-			selected: playback || handover !== null ? null : selectedMoku ?? (mode.kind === "path" ? mode.from : null),
-			selectedWaa: playback || handover !== null ? null : selectedWaa,
-			targets: playback ? undefined : targetsForMode(),
-			routes: playback ? undefined : routes(),
+			marks: extra.marks,
+			selected: watching || handover !== null ? null : selectedMoku ?? (mode.kind === "path" ? mode.from : null),
+			selectedWaa: watching || handover !== null ? null : selectedWaa,
+			targets: watching ? undefined : targetsForMode(),
+			routes: watching ? undefined : routes(),
 			badges: rankBadges(),
 			mine: canPlan() ? planner : null,
 			onRegionClick,
@@ -2683,7 +3017,7 @@ function drawBoard(state: GameState, extra: { planned?: Set<string>; movers?: Mo
 
 // The player's ranked list, numbered on the map
 function rankBadges(): Map<RegionId, string> | undefined {
-	if (playback || !inDraft() || planner === null || handover !== null) return undefined;
+	if (playback || recap || !inDraft() || planner === null || handover !== null) return undefined;
 	return new Map(dDraft().map((m, i) => [m, String(i + 1)]));
 }
 
@@ -2692,7 +3026,11 @@ function draw(): void {
 	syncRecord();
 	saveOnlineDrafts();
 	document.title = online && !onlineKey && pending().some((p) => online!.mine.includes(p)) ? "● Your turn · Aliʻi Ai Moku" : "Aliʻi Ai Moku";
-	if (playback) {
+	if (recap) {
+		const s = recap.seasons[recap.i];
+		const marks = s.marks.flatMap((m) => (m.kind === "island" ? [] : m.at));
+		drawBoard(seasonBoard(game, s), { marks: s.marks.some((m) => m.kind === "battle") ? marks.filter((id) => !s.marks.some((m) => m.kind === "battle" && m.at.includes(id))) : marks, battles: s.marks.filter((m) => m.kind === "battle").flatMap((m) => m.at) });
+	} else if (playback) {
 		drawBoard(playback.during ?? frameState(playback.frames[playback.i]), { battles: playback.frames[playback.i].battles });
 	} else {
 		const pv = planView();
@@ -2701,6 +3039,7 @@ function draw(): void {
 	// A problem drawing the panel must never freeze the screen silently
 	try {
 		drawMenu();
+		drawCaption();
 		document.getElementById("side")!.innerHTML = sidebar();
 		drawWindow();
 		settleOrders();
@@ -2741,11 +3080,16 @@ function mainMenu(): string {
 	let items = "";
 	if (signInRequired()) items += item("si-open", "Sign in to play", "By email, with no password", true);
 	else {
-		const going = online ? esc(online.title || "Your online game") : realGame ? esc(describeSave({ ...saveData(), savedAt: "" })) : "";
+		const over = game.phase.name === "over" && (online || realGame);
+		const kept = !online && realGame && !over ? null : storedSave();
+		const going = over ? "" : online ? esc(online.title || "Your online game") : realGame ? esc(describeSave({ ...saveData(), savedAt: "" })) : "";
 		if (going || quickStart) items += item("menu-continue", "Continue", going, true);
+		// another game in this browser, behind the one being looked at
+		else if (kept && kept.game.phase.name !== "over") items += item("menu-kept", "Continue", esc(describeSave({ ...kept, savedAt: "" })), true);
+		if (over) items += item("menu-continue", "Back to the finished game");
 		items += item("menu-solo", "Play against the computer", "", !going && !quickStart);
 		items += item("new-game", "New game");
-		if (account) items += item("menu-online", "Online games");
+		items += item("menu-online", "My games");
 		items += item("load-file", "Load a saved game");
 	}
 	items += item("rules", "Rules");
@@ -2792,6 +3136,7 @@ function drawWindow(): void {
 function sidebar(): string {
 	let html = `<h1>Aliʻi Ai Moku</h1>`;
 	if (notice) html += `<div class="notice"><p>${esc(notice)}</p><button class="link" data-act="notice-ok">OK</button></div>`;
+	if (recap) return html + recapPanel();
 	if (playback) {
 		const t = game.replay?.title ?? "";
 		const season = t.startsWith("Kauwela") ? "Kauwela (action)" : t.startsWith("Consolidation") ? "End of the Kauwela, and the Makahiki" : "Makahiki (planning)";
@@ -2811,10 +3156,11 @@ function sidebar(): string {
 		html += `<li><span class="swatch" style="background:${p.colour}"></span>${esc(p.name)} <span class="stat">mana ${p.mana} · ${mokuOwnedBy(game, p.id).length} moku${leaderless}</span></li>`;
 	}
 	html += `</ol>`;
+	if (canRecap() && game.phase.name !== "over") html += `<p><button class="link" data-act="rc-open">Watch the story so far</button></p>`;
 	const out = game.players.filter((p) => p.eliminated);
 	if (out.length) html += `<p class="stat">Out of the game: ${out.map((p) => esc(p.name)).join(", ")}</p>`;
 	if (selectedMoku && mode.kind === "idle" && !playback && handover === null && !(canPlan() && region(selectedMoku).kind === "moku")) html += mokuInfo(selectedMoku);
-	if (online && online.status !== "lobby") html += onlinePanel(online, { watching: onlineKey !== null, site: SITE, error: onlineError, info: onlineInfo, busy: onlineBusy, confirm: onlineConfirm, hasLocal: storedSave() !== null });
+	if (online && online.status !== "lobby") html += onlinePanel(online, { watching: onlineKey !== null, site: SITE, error: onlineError, info: onlineInfo, busy: onlineBusy, confirm: onlineConfirm, hasLocal: storedSave() !== null, showBots });
 	html += `<p class="seed"><button class="link" data-act="menu">main menu</button> · <button class="link" data-act="rules">rules</button>${realGame ? ` · <button class="link" data-act="save-file">save to file</button>` : ""}</p>`;
 	if (realGame) html += `<p class="hint">Saved automatically in this browser after every change.</p>`;
 	if (!online) html += `<p class="seed">seed ${seed}</p>`;
@@ -3277,8 +3623,9 @@ function gameOverPanel(): string {
 	html += w === null ? `<h2>The game ends with no one left.</h2>` : `<h2 style="color:${game.players[w].colour}">🏆 ${esc(game.players[w].name)} wins</h2>`;
 	const standings = game.players.slice().sort((a, b) => mokuOwnedBy(game, b.id).length - mokuOwnedBy(game, a.id).length);
 	html += `<ol>${standings.map((p) => `<li>${esc(p.name)} <span class="stat">${mokuOwnedBy(game, p.id).length} moku · mana ${p.mana}${p.eliminated ? " · out" : ""}</span></li>`).join("")}</ol>`;
+	html += `<button class="primary" data-act="rc-open">Watch the whole game</button>`;
 	if (game.replay) html += `<button class="link" data-act="pb-watch">Watch the last Makahiki again</button>`;
-	return html + `<button class="primary" data-act="new-game">New game</button></div>`;
+	return html + `<p><button data-act="new-game">New game</button></p></div>`;
 }
 
 // ---------- setup: hand-over screen, ranking moku, starting units, new game ----------
@@ -3411,6 +3758,7 @@ function readNewGameForm(): void {
 	ngForm.title = val("#ng-title") ?? ngForm.title;
 	ngForm.remind = val("#ng-remind") ?? ngForm.remind;
 	ngForm.takeover = val("#ng-takeover") ?? ngForm.takeover;
+	ngForm.standIn = val("#ng-standin") ?? ngForm.standIn;
 }
 
 // The settings to start a game with, or what's wrong with them
@@ -3479,18 +3827,19 @@ function newGameDialog(): string {
 		${radio("ng-place", "random", f.placement, "Placed at random", "Quick start: straight into the first Kauwela.")}
 		${f.online ? `<h3>If someone goes quiet</h3>
 		<div class="ng-quiet"><label>Send a reminder after ${select("", `id="ng-remind"`, [["1", "1 day"], ["2", "2 days"], ["3", "3 days"], ["5", "5 days"], ["", "never"]], f.remind)}</label>
-		<label>Let the computer play for them after ${select("", `id="ng-takeover"`, [["3", "3 days"], ["5", "5 days"], ["7", "7 days"], ["14", "14 days"], ["", "never: the host decides"]], f.takeover)}</label></div>
-		<p class="hint">Standing in for someone, the computer holds ground, defends and hires, but never attacks. They can take their seat back at any time. Seats you set to "The computer" are played to win.</p>` : `
+		<label>Let the computer play for them after ${select("", `id="ng-takeover"`, [["3", "3 days"], ["5", "5 days"], ["7", "7 days"], ["14", "14 days"], ["", "never: the host decides"]], f.takeover)}</label>
+		<label>When it stands in for someone, it plays ${select("", `id="ng-standin"`, [["careful", "carefully: holds and defends"], ["bold", "to win: attacks"]], f.standIn)}</label></div>
+		<p class="hint">They can take their seat back at any time, and you can change how the computer plays during the game. Seats you set to "The computer" are played to win.</p>` : `
 		${f.kinds.slice(0, f.count).filter((k) => k !== "computer").length < 2 ? "" : `<h3>Playing on one computer</h3>
 		<label class="ng-choice"><input type="checkbox" id="ng-privacy" ${f.privacy ? "checked" : ""} /> <span>Keep each player's orders secret<br /><span class="hint">A "pass to [name]" screen comes between players, in setup and every round. Turn it off to play every side yourself.</span></span></label>`}
 		<h3>Seed</h3>
 		<input id="ng-seed" value="${esc(f.seed)}" placeholder="random" inputmode="numeric" aria-label="Seed" />
 		<p class="hint">The same seed and choices give the same dice. Leave blank for a random game.</p>
-		${realGame || storedSave() ? `<p class="hint">Starting a new game replaces the one in progress. To keep that one, cancel, go back to it, and use "save to file" first.</p>` : ""}
+		${(realGame && game.phase.name !== "over") || storedSave() ? `<p class="hint">Starting a new game replaces the one in progress. To keep that one, cancel, go back to it, and use "save to file" first.</p>` : ""}
 		`}
 		${f.error ? `<div class="errors"><p>${esc(f.error)}</p></div>` : ""}
 		<div class="dialog-buttons">
-			${f.online ? `<button data-act="og-list">My online games</button>` : `<button data-act="load-file">Load a saved game…</button>`}
+			${f.online ? `<button data-act="og-list">My games</button>` : `<button data-act="load-file">Load a saved game…</button>`}
 			<button data-act="ng-cancel">Cancel</button>
 			${f.online ? `<button class="primary" data-act="og-create" ${onlineBusy ? "disabled" : ""}>${onlineBusy ? "Creating…" : "Create the game"}</button>` : `<button class="primary" data-act="ng-start">Start the game</button>`}
 		</div>
@@ -3534,6 +3883,7 @@ for (const id of ["side", "orders"]) {
 		if (el.classList?.contains("standing")) standingOpen = el.open;
 		if (el.dataset?.more === "defence") defenceOpen = el.open;
 		if (el.dataset?.more === "stance") stanceOpen = el.open;
+		if (el.dataset?.more === "bots") showBots = el.open;
 	}, true);
 	box.addEventListener("change", (e) => {
 		const el = e.target as HTMLSelectElement;
@@ -3550,6 +3900,10 @@ for (const id of ["side", "orders"]) {
 	box.addEventListener("mouseleave", () => point(null));
 }
 document.getElementById("modal")!.addEventListener("click", onClick);
+document.getElementById("modal")!.addEventListener("toggle", (e) => {
+	const el = e.target as HTMLDetailsElement;
+	if (el.dataset?.more === "finished") showFinished = el.open;
+}, true);
 document.getElementById("menu")!.addEventListener("click", onClick);
 document.getElementById("modal")!.addEventListener("input", (e) => {
 	const el = e.target as HTMLInputElement;
@@ -3577,6 +3931,7 @@ document.addEventListener("keydown", (e) => {
 			} else if (quickStartDone() && !signInRequired()) handleAction("menu-continue", {});
 			return draw();
 		}
+		if (recap) return handleAction("rc-close", {});
 		if (confirming) confirming = false;
 		else if (newGameOpen && quickStartDone()) newGameOpen = false;
 		else if (infoDialog) infoDialog = null;
@@ -3603,7 +3958,8 @@ if (!quickStart) {
 	}
 	const save = stored ? parseSave(stored) : null;
 	if (save && typeof save !== "string") {
-		applySave(save); // the menu offers to continue it
+		if (save.game.phase.name === "over") fileFinished(save); // finished: it's under "My games"
+		else applySave(save); // the menu offers to continue it
 	}
 }
 

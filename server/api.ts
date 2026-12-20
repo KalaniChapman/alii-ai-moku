@@ -33,6 +33,7 @@ interface Seat {
 	token: string;
 	invites: number;
 	notify: boolean;
+	bold?: boolean | null; // how the computer plays it: to attack, carefully, or (null) as usual
 }
 
 interface Game {
@@ -40,7 +41,7 @@ interface Game {
 	host: string | null;
 	title: string;
 	status: "lobby" | "playing" | "over";
-	settings: { deal: "random" | "ranked"; placement: "players" | "random" };
+	settings: { deal: "random" | "ranked"; placement: "players" | "random"; standIn?: "careful" | "bold" };
 	state: GameState | null;
 	version: number;
 	round: number;
@@ -72,6 +73,10 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 // The computer plays a seat if it has been handed over, or its player's account is gone
 const isComputer = (s: Seat) => s.bot || !s.user_id;
+// Does the computer play this seat to win, or carefully? As chosen for the seat; or else to
+// win if it has no player, and as the game's host decided if it's standing in for someone.
+const isBold = (g: Game, s: Seat) => s.bold ?? (s.user_id ? g.settings.standIn === "bold" : true);
+const styleOf = (bold: boolean) => (bold ? "It plays to win, and will attack." : "It holds your ground, defends and hires, but never attacks.");
 
 export async function handle(d: Deps, body: Record<string, unknown>, authorization: string | null): Promise<unknown> {
 	const action = body.action;
@@ -132,6 +137,12 @@ export async function handle(d: Deps, body: Record<string, unknown>, authorizati
 		case "cancel":
 			if (!(await d.rpc<boolean>("online_cancel", { p_id: g.id, p_host: me.id }))) stop("Only the host can cancel a game, and only before it starts.");
 			return { cancelled: true };
+		case "leave": {
+			const done = await updated(d.rpc<"left" | "deleted" | null>("online_leave", { p_id: g.id, p_user: me.id, p_bold: body.bold === true }));
+			if (!done) stop(NO_GAME);
+			if (done === "left" && g.status === "playing") await change(d, g.id, me.id); // the computer takes its turn
+			return { done };
+		}
 		case "submit":
 		case "withdraw": {
 			const s = seatOf(g, body.seat);
@@ -151,13 +162,22 @@ export async function handle(d: Deps, body: Record<string, unknown>, authorizati
 			const s = seatOf(g, body.seat);
 			const on = body.on === true;
 			if (g.status !== "playing") stop("The game isn't being played.");
+			const bold = typeof body.bold === "boolean" ? body.bold : null;
+			if (on && isComputer(s)) {
+				// already the computer's: only how it plays can change
+				if (bold === null || bold === isBold(g, s)) break;
+				if (!(s.user_id === me.id || host)) stop("Only the host can change how the computer plays.");
+				await updated(d.rpc("online_bold", { p_id: g.id, p_seat: s.seat, p_bold: bold }));
+				break;
+			}
 			if (on) {
-				if (isComputer(s)) break;
 				const late = g.pending.includes(s.seat) && g.turn_at !== null && Date.now() - Date.parse(g.turn_at) > lateDays(g) * DAY;
 				if (!(s.user_id === me.id || host || late)) stop(`Only the host can do that until ${s.name} has kept everyone waiting ${lateDays(g)} days.`);
 			} else if (s.user_id !== me.id) stop("Only the seat's own player can take it back.");
+			const want = on ? bold ?? s.bold ?? null : null; // back with its player, the choice is forgotten
+			if (want !== (s.bold ?? null)) await updated(d.rpc("online_bold", { p_id: g.id, p_seat: s.seat, p_bold: want }));
 			await d.rpc("online_seat", { p_id: g.id, p_seat: s.seat, p_bot: on });
-			if (on && s.user_id && s.user_id !== me.id) await tellTakenOver(d, g, [s]);
+			if (on && s.user_id && s.user_id !== me.id) await tellTakenOver(d, g, [{ ...s, bold: want }]);
 			await change(d, g.id, me.id);
 			break;
 		}
@@ -168,6 +188,17 @@ export async function handle(d: Deps, body: Record<string, unknown>, authorizati
 			stop("Unknown request.");
 	}
 	return describe(await load(d, g.id), me.id);
+}
+
+// Leaving games and choosing how the computer plays came with database script 004. If it
+// hasn't been run, say so, rather than that something went wrong.
+async function updated<T>(call: Promise<T>): Promise<T> {
+	try {
+		return await call;
+	} catch (e) {
+		if (/PGRST202|42883/.test(String(e))) return stop("The game's database needs an update first (script 004). Please tell Kalani.");
+		throw e;
+	}
 }
 
 const lateDays = (g: Game) => g.remind_days ?? g.takeover_days ?? 3;
@@ -194,6 +225,7 @@ interface SeatView {
 	colour: string;
 	mine: boolean;
 	computer: boolean;
+	bold?: boolean; // when the computer plays it: to win, or carefully
 	open: boolean; // before the game starts: no one has taken it yet
 	token?: string; // for the host: what goes in the invitation link
 	email?: string | null;
@@ -226,6 +258,7 @@ function describe(g: Game, user: string | null) {
 			colour: s.colour,
 			mine: mine.includes(s.seat),
 			computer: g.status === "lobby" ? s.bot : isComputer(s),
+			...(isComputer(s) ? { bold: isBold(g, s) } : {}),
 			open: g.status === "lobby" && !s.bot && !s.user_id,
 			// the host needs these to invite people
 			...(host && g.status === "lobby" && !s.bot && !s.user_id ? { token: s.token, email: s.email, invites: s.invites } : {}),
@@ -260,7 +293,7 @@ async function create(d: Deps, me: string, b: Record<string, unknown>) {
 	const id = await d.rpc<string>("online_create", {
 		p_host: me,
 		p_title: line(b.title, 60) || "Aliʻi Ai Moku",
-		p_settings: { deal: b.deal === "ranked" ? "ranked" : "random", placement: b.placement === "random" ? "random" : "players" },
+		p_settings: { deal: b.deal === "ranked" ? "ranked" : "random", placement: b.placement === "random" ? "random" : "players", standIn: b.standIn === "bold" ? "bold" : "careful" },
 		p_remind: days(b.remindDays),
 		p_takeover: days(b.takeoverDays),
 		p_seats: seats,
@@ -322,7 +355,7 @@ async function begin(d: Deps, id: string, actor: string): Promise<void> {
 	for (let tries = 0; tries < 5; tries++) {
 		g = await load(d, id);
 		if (g.status !== "lobby") return; // someone else started it
-		const dealt = newGame(g.seats.map((s) => s.name), d.random(), { ...g.settings, hotseatPrivacy: false });
+		const dealt = newGame(g.seats.map((s) => s.name), d.random(), { deal: g.settings.deal, placement: g.settings.placement, hotseatPrivacy: false });
 		dealt.players.forEach((p, i) => (p.colour = g.seats[i].colour));
 		if (await save(d, g, dealt, actor)) return;
 	}
@@ -347,9 +380,8 @@ async function change(d: Deps, id: string, actor: string | null, plan?: (g: Game
 
 async function save(d: Deps, g: Game, from: GameState, actor: string | null, first?: (s: GameState) => GameState): Promise<boolean> {
 	const bots = new Set(g.seats.filter(isComputer).map((s) => s.seat));
-	// a seat with no player of its own is played to win; one that's being looked after for someone, cautiously
-	const own = new Set(g.seats.filter((s) => !s.user_id).map((s) => s.seat));
-	const { state, replays } = advanceGame(from, (p: PlayerId) => bots.has(p), d.random, first, (p: PlayerId) => own.has(p));
+	const bold = new Set(g.seats.filter((s) => isBold(g, s)).map((s) => s.seat));
+	const { state, replays } = advanceGame(from, (p: PlayerId) => bots.has(p), d.random, first, (p: PlayerId) => bold.has(p));
 	const over = state.phase.name === "over";
 	const turn = turnKey(state);
 	const pending = pendingPlayers(state);
@@ -384,7 +416,7 @@ async function tellTakenOver(d: Deps, g: Game, seats: Seat[]): Promise<void> {
 	await mailPlayers(d, g, seats, (names) => ({
 		subject: `${g.title}: the computer is playing for you`,
 		lines: [
-			`The others were waiting on ${names}, so the computer has taken over for now. It holds your ground, defends and hires, but never attacks.`,
+			`The others were waiting on ${names}, so the computer has taken over for now. ${styleOf(isBold(g, seats[0]))}`,
 			"You can take your seat back whenever you like: open the game and choose \"take my seat back\".",
 		],
 		button: "Open the game",

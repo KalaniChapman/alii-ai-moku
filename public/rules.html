@@ -114,7 +114,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <body>
 <header><div>
 	<h1>Aliʻi Ai Moku</h1>
-	<p><b>The rules, version 5.1</b> · December 2026</p>
+	<p><b>The rules, version 5.2</b> · December 2026</p>
 	<p>A strategy game for 2 to 7 players, set in 18th-century Hawaiʻi before contact.</p>
 </div></header>
 <div class="wrap">
@@ -138,6 +138,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<li><a href="#mana">Makahiki: gaining and losing mana</a></li>
 	<li><a href="#hiring">Makahiki: puaʻa and hiring</a></li>
 	<li><a href="#succession">When an aliʻi dies</a></li>
+	<li><a href="#recap">Looking back</a></li>
 	<li><a href="#changes">What has changed</a></li>
 </ol></nav>
 <main>
@@ -167,6 +168,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 </ol></figcaption></figure>
 <p>The 29 main moku each bring in <b>3 puaʻa</b> a round. Niʻihau and Kahoʻolawe, which weren’t permanently settled, bring in <b>1</b> each.</p>
 <p><b>Holding a moku.</b> A moku belongs to the last player whose units entered it. It stays yours when you leave it empty, until an enemy enters.</p>
+<div class="key" id="makaainana"><p><b>The makaʻāinana,</b> the people of the land, are why. When all your units leave a moku, its makaʻāinana stay: they work the land, keep the home fires burning and hold to your side. They also sail your waʻa. That’s how a waʻa with no units aboard can still go where you send it. But they aren’t warriors. They won’t fight an armed force, on land or at sea.</p></div>
 
 <h2 id="units">Units and waʻa</h2>
 <p>All rolls use a twelve-sided die. A unit hits on the number shown <b>or higher</b>, so “9+” hits on 9, 10, 11 or 12.</p>
@@ -270,6 +272,8 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 </ol></figcaption></figure>
 <ul>
 	<li>No one stays aboard a waʻa on a beach.</li>
+	<li>A waʻa can sail with no units aboard, crewed by <a href="#makaainana">makaʻāinana</a>. But <a href="#seabattle">any enemy fleet with units</a> that meets it captures it.</li>
+	<li>Your waʻa in the same place are drawn as a stack. The white disc shows how many waʻa there are, and the number at the lower right how many units are aboard them. Point at the stack to see each waʻa by name, and click to choose one.</li>
 	<li>A waʻa may end the Kauwela at sea, with units aboard.</li>
 	<li>Some moku have two or three beaches, each facing a different sea zone. A waʻa launches into the zone its beach faces.</li>
 	<li><b>Land and sea together.</b> Units can march and then board a waʻa. They can also land and then march on, because a landing uses a waʻa action and not a land move.</li>
@@ -346,8 +350,7 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <h3>The aliʻi’s fleet</h3>
 <p>At sea the bonuses go to the aliʻi’s fleet: the waʻa carrying the aliʻi, and every waʻa of yours that joins it. A waʻa joins when it’s at sea in the same zone as the aliʻi’s waʻa, or beached with it on the same beach. It then stays in the fleet until the Kauwela ends. What it did before joining still counts towards its limits.</p>
 <figure class="wide"><img src="rules/fleet.webp" alt="Two red waʻa at sea in M3 and a third beached at Honuaʻula" /><figcaption>Kahekili’s waʻa, at mana 3.<ol>
-	<li><b>The aliʻi’s waʻa</b> can sail 4 zones and take 5 actions.</li>
-	<li><b>Another waʻa in the same sea zone</b> is in the fleet, and can do the same.</li>
+	<li><b>The aliʻi’s waʻa, and another in the same sea zone,</b> drawn as a stack of 2. Both are in the fleet. Each can sail 4 zones and take 5 actions.</li>
 	<li><b>A waʻa on a beach</b> isn’t in this fleet. It has to launch and meet the fleet at sea.</li>
 </ol></figcaption></figure>
 
@@ -403,15 +406,21 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 	<h3>The battle</h3>
 	<p>It lasts up to <b>3 rounds</b>, and no one can flee. In each round every unit aboard shoots once, using its “at sea” number, and each hit kills. If both sides still have units after 3 rounds, no one has won or lost.</p>
 	<p>A battle at sea doesn’t use a waʻa action.</p>
-	<h3>Empty waʻa</h3>
-	<p>When one side has no units left, the winner rolls for each of the loser’s waʻa. On 4+ it’s captured, if the winner has a spare unit to crew it. Otherwise it’s lost at sea. A captured waʻa <b>goes on with the waʻa that took it</b> for the rest of the Kauwela, and beaches and launches with it. You can give it orders of its own from the next Kauwela.</p>
+	<h3>Waʻa with no units aboard</h3>
+	<p>These are sailed by <a href="#makaainana">makaʻāinana</a>, who follow your orders but won’t fight. This goes for a fleet with no units on any of its waʻa. If some waʻa in a fleet have units aboard, the fleet fights as one.</p>
+	<ul>
+		<li><b>An enemy fleet with units captures them,</b> as if they were on an undefended beach. There’s no roll, no chance to slip away, and it doesn’t use an attack. It happens whatever either side’s stance is.</li>
+		<li><b>Two fleets with no units aboard</b> always pass each other by.</li>
+		<li><b>After a battle,</b> the winner captures all of the loser’s waʻa. If both sides lose every unit, no waʻa change hands.</li>
+	</ul>
+	<p>A captured waʻa <b>goes on with the waʻa that took it</b> for the rest of the Kauwela, and beaches and launches with it. You can give it orders of its own from the next Kauwela. To keep a waʻa safe, put units aboard, or keep it out of reach.</p>
 </div></div>
 
 <section class="ex"><h3>A waʻa captured at sea</h3>
 <p>Kahekili’s waʻa (red) has orders to sail from M2 to M3, and on to M4.</p>
 <div class="grid c3">
 	<figure><img src="rules/prize-1.webp" alt="A red waʻa in M2 and a blue waʻa in M3" /><figcaption><b>Before</b>Kalaniʻōpuʻu’s waʻa (blue) is in M3, with two pololū aboard.</figcaption></figure>
-	<figure><img src="rules/prize-2.webp" alt="Two red waʻa are now in M3" /><figcaption><b>Step 1</b>They meet in M3 and fight. The two pololū fall, and Kahekili captures the empty waʻa.</figcaption></figure>
+	<figure><img src="rules/prize-2.webp" alt="A stack of two red waʻa is now in M3" /><figcaption><b>Step 1</b>They meet in M3 and fight. The two pololū fall, and Kahekili captures the empty waʻa.</figcaption></figure>
 	<figure><img src="rules/prize-3.webp" alt="Both red waʻa are in M4" /><figcaption><b>Step 2</b>Kahekili’s waʻa sails on to M4, and the captured waʻa goes with it.</figcaption></figure>
 </div><p>If the winner has several waʻa there, the captured one goes with the waʻa that had just arrived. If the waʻa already there won, it goes with the one carrying the most units.</p></section>
 
@@ -574,7 +583,17 @@ footer { font-size: 13px; color: var(--soft); margin-top: 60px; border-top: 2px 
 <p>If your aliʻi was killed in battle and you have no lua, maʻa or koa left, some of your moku may go over to the killer. This happens at the end of the Kauwela’s fighting. A moku is at risk only if your units there border the killer’s forces by land, and border none of your other units. Each one goes over on a 50% chance, with its units and beached waʻa. The rest stay loyal. After an assassination, everyone stays loyal.</p>
 <p>You keep playing without an aliʻi: you hold your moku, collect puaʻa, hire and earn mana. A lua, maʻa or koa that you hire can become your aliʻi at the next Makahiki, if it survives.</p>
 
+<h2 id="recap">Looking back</h2>
+<p><b>Watch the story so far</b> is under the list of players from round 2 on. It shows the board season by season from the start, and pauses for the turning points: the largest battles, aliʻi who fell, islands won, and players knocked out. A chart shows how many moku each player has held. Click anywhere on the chart to go to that season. When the game is over, <b>Watch the whole game</b> does the same from beginning to end.</p>
+
 <h2 id="changes">What has changed</h2>
+<h3>Since version 5.1 (20 December 2026)</h3>
+<ul>
+	<li><b>Waʻa with no units aboard never fight.</b> An enemy fleet with units captures them, with no roll. Two such fleets pass each other by.</li>
+	<li><b>The winner of a battle at sea captures all the loser’s waʻa.</b> Before, each was rolled for, and needed a spare unit to crew it.</li>
+	<li><b>The makaʻāinana</b> are explained: they hold empty moku for you, and sail waʻa with no units aboard.</li>
+	<li><b>New units are spread exactly:</b> no moku gets a second while another has none.</li>
+</ul>
 <h3>Since version 5.0 (15 December 2026)</h3>
 <ul>
 	<li><b>Beaching puts everyone ashore</b> and takes an empty moku, as one action. No one stays aboard a waʻa on a beach.</li>

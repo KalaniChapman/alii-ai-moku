@@ -61,7 +61,6 @@ export const PLAYER_COLOURS = ["#d94c3d", "#2f7fd8", "#e0b52c", "#3aa35b", "#8e4
 // Avoiding a battle at sea before it starts:
 export const NAVAL_AVOID = 0.5; // avoiding naval combat (7-12)
 export const NAVAL_MAX_ROUNDS = 3;
-export const WAA_CAPTURE = 0.75; // 4-12 on a d12
 
 // Attacks an aliʻi (and the units with it) gets in one Kauwela, by mana: a second at 5, a third at 10
 export function aliiAttackCount(mana: number): number {

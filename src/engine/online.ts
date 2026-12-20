@@ -175,9 +175,9 @@ export function cleanOrder(s: GameState, pid: PlayerId, x: unknown): Result<AnyO
 
 // ---------- the computer's turns ----------
 
-// There are two computer players. The cautious one (bot.ts) stands in for a person who has
-// gone quiet: it holds their ground and never risks their forces. The other (strategist.ts)
-// has a seat of its own, and plays to win.
+// There are two computer players. The careful one (bot.ts) holds its ground and never risks
+// its forces: it usually stands in for a person who has gone quiet. The other (strategist.ts)
+// plays to win: it usually has a seat of its own. Players can choose either.
 function botOrder(s: GameState, pid: PlayerId, rng: Rng, toWin: boolean): AnyOrder {
 	if (toWin && s.phase.name === "kauwela") return strategistKauwela(s, pid);
 	if (toWin && s.phase.name === "makahiki") return s.phase.step === "consolidation" ? strategistConsolidation(s, pid) : strategistHiring(s, pid, rng);
@@ -211,7 +211,7 @@ const THINKING_MS = 900;
 // Take the computer's turns until a person is being waited on (or the game ends). With no
 // people left to wait for, it stops rather than play on by itself. Returns every
 // resolution on the way, so no one misses one, and leaves them out of the state.
-// `toWin` says which computer players have a seat of their own.
+// `toWin` says which computer players play to win.
 // `reseed` gives fresh dice before each submission: the dice can't be worked out from earlier rolls.
 export function advanceGame(start: GameState, isBot: (p: PlayerId) => boolean, reseed: () => number, first?: (s: GameState) => GameState, toWin: (p: PlayerId) => boolean = () => false): { state: GameState; replays: Replay[] } {
 	let s = clone(start);

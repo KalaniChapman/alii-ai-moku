@@ -45,7 +45,11 @@ export function createGame(playerNames: string[], seed: number): GameState {
 
 // Deep copy; engine functions never mutate their input state
 export function clone(state: GameState): GameState {
-	return structuredClone(state);
+	// finished seasons never change, and there can be many: share them
+	const { history, ...rest } = state;
+	const copy: GameState = structuredClone(rest);
+	if (history) copy.history = history;
+	return copy;
 }
 
 export function log(state: GameState, text: string, step?: string): void {
@@ -59,9 +63,12 @@ export function addUnit(state: GameState, type: UnitType, owner: PlayerId, locat
 }
 
 export function addWaa(state: GameState, type: WaaType, owner: PlayerId, position: WaaPosition): Waa {
-	const n = Object.keys(state.waa).length;
-	const base = WAA_NAMES[n % WAA_NAMES.length];
-	const name = n < WAA_NAMES.length ? base : `${base} ${Math.floor(n / WAA_NAMES.length) + 1}`;
+	// the first name no other waʻa has, so they can be told apart
+	const used = new Set(Object.values(state.waa).map((w) => w.name));
+	let n = 0;
+	const nth = () => `${WAA_NAMES[n % WAA_NAMES.length]}${n < WAA_NAMES.length ? "" : ` ${Math.floor(n / WAA_NAMES.length) + 1}`}`;
+	while (used.has(nth())) n++;
+	const name = nth();
 	const waa: Waa = { id: `w${state.nextId++}`, type, owner, name, position };
 	state.waa[waa.id] = waa;
 	return waa;

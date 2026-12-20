@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyOrders, previewOrders, submitKauwela } from "../src/engine/kauwela";
 import { submitConsolidation } from "../src/engine/makahiki";
+import { DEFAULT_CASUALTY_ORDER } from "../src/engine/rules";
 import { addUnit, addWaa, createGame, unitsOnWaa } from "../src/engine/state";
 import type { GameState, KauwelaOrders, PlayerId, Unit, Waa } from "../src/engine/types";
 
@@ -146,5 +147,64 @@ describe("a waʻa captured at sea goes on with its captor", () => {
 			expect(prize.position).toEqual(r.waa[b.id].position);
 		}
 		expect(captured).toBeGreaterThan(5);
+	});
+});
+
+describe("waʻa with no units aboard, sailed by makaʻāinana", () => {
+	const meet = (mine: number, theirs: number, seed: number, stance: "engage" | "avoid" = "engage") => {
+		const s = blank(seed);
+		const w = afloat(s, 0, "m2", mine);
+		const o = afloat(s, 1, "m3", theirs);
+		const standing = { invaded: "free-attack" as const, navalStance: stance, casualtyOrder: DEFAULT_CASUALTY_ORDER };
+		const after = play(s, { 0: { waa: { [w.id]: [{ type: "move", to: "m3" }] }, land: [], standing }, 1: { ...emptyOrders(), standing } });
+		return { after, mine: after.waa[w.id], theirs: after.waa[o.id], fights: after.replay!.frames.flatMap((f) => [...(f.fights ?? []), ...(f.battles ?? [])]) };
+	};
+
+	it("pass each other by, with no battle", () => {
+		for (let seed = 1; seed <= 10; seed++) {
+			const r = meet(0, 0, seed);
+			expect([r.mine.owner, r.theirs.owner, r.fights.length]).toEqual([0, 1, 0]);
+			expect(r.after.log.some((l) => /[Bb]attle at sea/.test(l.text))).toBe(false);
+			expect(captures(r.after)).toEqual([]);
+		}
+	});
+
+	it("are taken by any enemy with units aboard, whoever arrives and whatever their orders, with no roll", () => {
+		for (const stance of ["engage", "avoid"] as const) for (let seed = 1; seed <= 10; seed++) {
+			const taker = meet(1, 0, seed, stance); // a single unit is enough
+			expect([taker.theirs.owner, taker.fights.length, captures(taker.after)]).toEqual([0, 0, ["waa-captured:0:1", "waa-lost:1:1"]]);
+			const taken = meet(0, 2, seed, stance);
+			expect([taken.mine.owner, taken.fights.length]).toEqual([1, 0]);
+		}
+	});
+
+	it("cost no attack to take: the fleet can still land and fight", () => {
+		const s = blank();
+		const w = afloat(s, 0, "m2", 6);
+		const o = afloat(s, 1, "m3", 0);
+		ashore(s, 1, "hana", 1);
+		const after = play(s, { 0: { waa: { [w.id]: [{ type: "move", to: "m3" }, { type: "beach", moku: "hana" }] }, land: [] } });
+		expect(after.waa[o.id].owner).toBe(0);
+		expect(after.log.some((l) => l.text.includes("no attacks left"))).toBe(false);
+		expect(after.owner.hana).toBe(0);
+	});
+
+	it("sail with any of their fleet that has units: the fleet is one", () => {
+		const s = blank();
+		const w = afloat(s, 0, "m2", 1);
+		const empty = afloat(s, 1, "m3", 0);
+		afloat(s, 1, "m3", 8);
+		const after = play(s, { 0: { waa: { [w.id]: [{ type: "move", to: "m3" }] }, land: [] } });
+		expect(after.waa[empty.id].owner).toBe(1);
+	});
+
+	it("never share a name", () => {
+		const s = blank();
+		for (let i = 0; i < 40; i++) {
+			addWaa(s, "waa", 0, { state: "sea", sea: "m2" });
+			if (i % 3 === 0) delete s.waa[Object.keys(s.waa)[0]];
+		}
+		const names = Object.values(s.waa).map((w) => w.name);
+		expect(new Set(names).size).toBe(names.length);
 	});
 });

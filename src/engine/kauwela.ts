@@ -22,6 +22,7 @@
 // brought it there. A fleet that stays put and chooses to fight an arriving enemy pays nothing
 // but the attack (it is defending aggressively).
 
+import { noteSeason } from "./history";
 import { hasBeach, isAdjacent, landNeighbours, moku, region, sea } from "./board";
 import { attackMoku, captureBeached, navalContact } from "./battles";
 import { leaderlessDefections } from "./mana";
@@ -625,8 +626,7 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 // A player's orders applied to the current board, ignoring everyone else's.
 // Used to validate orders and to preview where things will end up.
 export function previewOrders(state: GameState, pid: PlayerId, orders: KauwelaOrders): { state: GameState; errors: string[]; fleet: WaaId[] } {
-	const s = clone(state);
-	s.log = [];
+	const s = clone({ ...state, log: [], replay: undefined, history: undefined }); // none of these matter to a preview, and they're big
 	const ctx = runKauwela(s, { [pid]: orders }, [pid], true);
 	return { state: s, errors: ctx.errors, fleet: [...ctx.fleet] };
 }
@@ -664,6 +664,7 @@ function resolveKauwela(state: GameState): void {
 	// consolidation closes the Kauwela; the Makahiki proper (mana, income, hiring) follows it
 	state.phase = { name: "makahiki", step: "consolidation", submitted: {} };
 	log(state, "Consolidation: the Kauwela's last moves");
+	noteSeason(state, "kauwela", state.round, frames.flatMap((f) => f.fights ?? []));
 }
 
 // Take back submitted orders while others are still planning

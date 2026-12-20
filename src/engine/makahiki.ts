@@ -11,6 +11,7 @@
 //    into the player's own moku, one per moku before any gets a second; waʻa on any beach
 //    of theirs. Gifts from mana levels are placed the same way. Then the next round begins.
 
+import { noteSeason } from "./history";
 import { hasBeach, landNeighbours, moku, MOKU } from "./board";
 import { manaPhase, promoteUnit } from "./mana";
 import { nextFloat, shuffle, type Rng } from "./rng";
@@ -107,8 +108,7 @@ function runConsolidation(state: GameState, orders: Record<PlayerId, KauwelaOrde
 
 // A player's consolidation orders applied to the current board, ignoring everyone else's
 export function previewConsolidation(state: GameState, pid: PlayerId, orders: KauwelaOrders): { state: GameState; errors: string[] } {
-	const s = clone(state);
-	s.log = [];
+	const s = clone({ ...state, log: [], replay: undefined, history: undefined });
 	const ctx = runConsolidation(s, { [pid]: orders }, [pid], true);
 	return { state: s, errors: ctx.errors };
 }
@@ -134,6 +134,7 @@ export function submitConsolidation(state: GameState, pid: PlayerId, orders: Kau
 		frames.push(snapshot(next, "Mana", from));
 		next.replay = { round: next.round, title: "Consolidation, then the Makahiki reckoning", frames };
 		if (winner === undefined) startHiring(next, grants, promotions);
+		else noteSeason(next, "makahiki", next.round);
 	}
 	return { ok: true, value: next };
 }
@@ -420,4 +421,5 @@ function endRound(state: GameState): void {
 	state.round += 1;
 	state.phase = { name: "kauwela", submitted: {} };
 	log(state, `Round ${state.round}. Kauwela begins.`);
+	noteSeason(state, "makahiki", state.round - 1);
 }

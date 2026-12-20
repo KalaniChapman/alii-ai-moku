@@ -4,7 +4,7 @@
 import { landNeighbours, moku, region, type RegionId } from "./board";
 import { fightLand, fightNaval, navalStrength, type BattleResult, type BattleSide, type CombatOrders, type Fighter } from "./combat";
 import { nextFloat } from "./rng";
-import { DEFAULT_CASUALTY_ORDER, DUEL_PRESS_ON, NAVAL_AVOID, UNIT_STATS, WAA_CAPTURE, WAA_STATS } from "./rules";
+import { DEFAULT_CASUALTY_ORDER, DUEL_PRESS_ON, NAVAL_AVOID, UNIT_STATS, WAA_STATS } from "./rules";
 import { arrangeDuel, duelPossible, fightDuel } from "./duel";
 import { log, unitsInMoku, unitsOnWaa } from "./state";
 import type { BattleReport, DuelReport, GameEvent, GameState, PlayerId, StandingOrders, Unit, Waa, WaaId } from "./types";
@@ -374,7 +374,8 @@ function wantsFight(stance: StandingOrders["navalStance"], own: number, enemy: n
 	return stance === "engage" || (stance === "if-stronger" && own > enemy);
 }
 
-// The loser's empty waʻa: captured on 4+ if the winner has crew to spare, otherwise lost.
+// Waʻa with no units aboard are sailed by makaʻāinana, who won't fight an armed fleet:
+// whoever meets them with units takes them, with no roll. (The same as on a beach.)
 // A captured waʻa goes on with the waʻa that took it: the one that has just arrived, if it's
 // the winner's, or else the winner's waʻa with the most units aboard.
 function captureAtSea(state: GameState, winner: PlayerId, loserFleet: Waa[], seaId: RegionId, step: string, mover: Waa, gate?: AttackGate): void {
@@ -382,21 +383,14 @@ function captureAtSea(state: GameState, winner: PlayerId, loserFleet: Waa[], sea
 		.map((w) => ({ w, n: unitsOnWaa(state, w.id).length }))
 		.filter((x) => x.n > 0)
 		.sort((a, b) => Number(b.w.id === mover.id) - Number(a.w.id === mover.id) || b.n - a.n);
-	let spare = fleetUnits(state, fleetIn(state, winner, seaId)).length - fleetIn(state, winner, seaId).length;
+	if (!crewed.length) return;
 	for (const w of loserFleet) {
 		if (!state.waa[w.id] || unitsOnWaa(state, w.id).length > 0) continue;
-		const loser = w.owner;
-		record(state, loser, "waa-lost", seaId, { weight: waaWeight(w) });
-		if (spare > 0 && nextFloat(state.rng) < WAA_CAPTURE) {
-			w.owner = winner;
-			spare--;
-			record(state, winner, "waa-captured", seaId, { weight: waaWeight(w) });
-			log(state, `${state.players[winner].name} captures the waʻa ${w.name}`, step);
-			if (crewed.length) gate?.captured(w, crewed[0].w);
-		} else {
-			delete state.waa[w.id];
-			log(state, `The waʻa ${w.name} is lost at sea`, step);
-		}
+		record(state, w.owner, "waa-lost", seaId, { weight: waaWeight(w) });
+		record(state, winner, "waa-captured", seaId, { weight: waaWeight(w) });
+		log(state, `${state.players[winner].name} captures ${state.players[w.owner].name}'s waʻa ${w.name}, with no units aboard, in ${region(seaId).name}`, step);
+		w.owner = winner;
+		gate?.captured(w, crewed[0].w);
 	}
 }
 
@@ -426,6 +420,14 @@ export function navalContact(state: GameState, mover: Waa, step: string, battles
 		if (!dFleet.length) continue;
 		const aUnits = fleetUnits(state, aFleet);
 		const dUnits = fleetUnits(state, dFleet);
+		// Makaʻāinana sailing on their own keep out of each other's way, and can't hold off a
+		// fleet with units aboard. Neither is a battle, so no one spends an attack.
+		if (!aUnits.length || !dUnits.length) {
+			if (aUnits.length) captureAtSea(state, pid, dFleet, seaId, step, mover, gate);
+			else if (dUnits.length) captureAtSea(state, def, aFleet, seaId, step, mover, gate);
+			else log(state, `${state.players[pid].name}'s and ${state.players[def].name}'s empty waʻa pass each other in ${zone.name}`, step);
+			continue;
+		}
 		const aS = navalStrength(fighters(aUnits));
 		const dS = navalStrength(fighters(dUnits));
 		const able = (fleet: Waa[], units: Unit[]) => !gate || gate.canInitiate(fleet, units);
@@ -460,17 +462,7 @@ export function navalContact(state: GameState, mover: Waa, step: string, battles
 		}
 		gate?.spend(aWants ? aUnits : dUnits);
 		battles.push(seaId);
-		log(state, `Battle at sea in ${zone.name}: ${name}'s ${tally(aUnits) || "empty waʻa"} against ${defName}'s ${tally(dUnits) || "empty waʻa"}`, step);
-		// a fleet with nobody aboard can't fight
-		if (!aUnits.length && !dUnits.length) {
-			log(state, `Neither fleet has anyone aboard; they drift apart`, step);
-			continue;
-		}
-		if (!aUnits.length || !dUnits.length) {
-			if (!dUnits.length) captureAtSea(state, pid, dFleet, seaId, step, mover, gate);
-			if (!aUnits.length) captureAtSea(state, def, aFleet, seaId, step, mover, gate);
-			continue;
-		}
+		log(state, `Battle at sea in ${zone.name}: ${name}'s ${tally(aUnits)} against ${defName}'s ${tally(dUnits)}`, step);
 		const r = fightNaval(
 			state.rng,
 			{ units: fighters(aUnits), orders: combatOrders(state, pid) },
@@ -489,8 +481,9 @@ export function navalContact(state: GameState, mover: Waa, step: string, battles
 		battleLines(state, r, step);
 		noteDeaths(state, killUnits(state, r.attackerLost), def, seaId, step);
 		noteDeaths(state, killUnits(state, r.defenderLost), pid, seaId, step);
-		if (r.outcome === "attacker" || r.outcome === "both-destroyed") captureAtSea(state, pid, dFleet, seaId, step, mover, gate);
-		if (r.outcome === "defender" || r.outcome === "both-destroyed") captureAtSea(state, def, aFleet, seaId, step, mover, gate);
+		// if both sides fall, the empty waʻa drift apart
+		if (r.outcome === "attacker") captureAtSea(state, pid, dFleet, seaId, step, mover, gate);
+		if (r.outcome === "defender") captureAtSea(state, def, aFleet, seaId, step, mover, gate);
 		// three rounds without a result ("undecided") is inconclusive: no battle won or lost
 		if (r.outcome === "attacker") {
 			record(state, pid, "battle-won", seaId);

@@ -253,6 +253,25 @@ export interface ReplayFrame {
 	log: string[];
 }
 
+// The board at the end of a season, packed small for the recap (see history.ts)
+export interface Season {
+	round: number;
+	stage: "start" | "kauwela" | "makahiki";
+	owner: string; // one character for each moku: the holder's number, or "-"
+	units?: string; // left out for seasons worked out from an older game's log
+	waa?: string;
+	mana?: number[];
+	out: PlayerId[];
+	marks: Highlight[];
+}
+
+// Something worth pausing on in the recap
+export interface Highlight {
+	text: string;
+	at: RegionId[];
+	kind: "battle" | "alii" | "island" | "out" | "lead" | "win";
+}
+
 export interface GameState {
 	schemaVersion: 1;
 	rng: Rng;
@@ -268,6 +287,7 @@ export interface GameState {
 	options?: GameOptions;
 	draft?: { order: PlayerId[]; picks: { player: PlayerId; moku: RegionId; choice: number | null }[] }; // how a ranked deal went (choice: place on the list; null = by neighbours)
 	events?: GameEvent[];
+	history?: Season[]; // every season so far, for the recap
 	makahiki?: { round: number; reports: Record<PlayerId, ManaReport> }; // the latest mana and income, for the hiring screen
 	replay?: { round: number; title: string; frames: ReplayFrame[] }; // the latest resolution, for watching
 }

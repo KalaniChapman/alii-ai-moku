@@ -2,6 +2,7 @@
 // plus optional overlays (planned routes, highlighted targets).
 // Pure view: takes a GameState and returns DOM; holds no game logic.
 
+import { smooth } from "./seaPath";
 import background from "../data/background.json";
 import { IMPASSABLE, REGIONS, REGION_BY_ID, moku as mokuRegion, type Region, type RegionId } from "../engine/board";
 import { UNIT_STATS, WAA_STATS, type UnitType, type WaaType } from "../engine/rules";
@@ -60,7 +61,9 @@ export interface Mover {
 	colour: string;
 	from: [number, number];
 	to: [number, number];
+	via?: [number, number][]; // the whole way there, when it isn't a straight line
 	count: number;
+	waa?: number; // how many waʻa are moving together
 }
 
 export function iconFor(type: UnitType): string {
@@ -69,7 +72,7 @@ export function iconFor(type: UnitType): string {
 
 export interface BoardViewOptions {
 	onRegionClick?: (id: RegionId) => void;
-	onWaaClick?: (id: WaaId) => void;
+	onWaaClick?: (ids: WaaId[]) => void; // every waʻa in the stack clicked
 	selected?: RegionId | null;
 	selectedWaa?: WaaId | null;
 	mine?: number | null; // the player giving orders: their waʻa are outlined as things to click
@@ -78,6 +81,7 @@ export interface BoardViewOptions {
 	planned?: Set<string>; // ids of units and waʻa drawn at a planned (not yet real) position
 	movers?: Mover[]; // pieces to animate (replay)
 	battles?: RegionId[]; // fighting this step (replay)
+	marks?: RegionId[]; // places to ring (the recap)
 	badges?: Map<RegionId, string>; // a numbered disc on a moku (a player's ranked list of moku)
 	moveMs?: number;
 	view?: ViewBox; // current zoom/pan; kept by the caller so it survives redraws
@@ -109,16 +113,42 @@ export function beachPoint(mokuId: RegionId, seaId: RegionId): [number, number] 
 	return [x + ((x - lx) / d) * 8, y + ((y - ly) / d) * 8];
 }
 
-// Where a waʻa is drawn: on its beach, or in a row under its sea zone's label
-export function waaPoint(state: GameState, w: Waa): [number, number] {
-	if (w.position.state === "beached") return beachPoint(w.position.moku, w.position.sea);
-	const seaId = w.position.sea;
-	const atSea = Object.values(state.waa)
-		.filter((o) => o.position.state === "sea" && o.position.sea === seaId)
-		.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
-	const i = atSea.findIndex((o) => o.id === w.id);
-	const [x, y] = labelPoint(seaId);
-	return [x + (i - (atSea.length - 1) / 2) * (WAA_W + 4), y + 10];
+// A player's waʻa in the same place are drawn as one stack. (Ones still to arrive, in a plan,
+// are stacked apart from ones already there.)
+export interface WaaStack {
+	owner: number;
+	planned: boolean;
+	waa: Waa[];
+	at: [number, number];
+}
+
+const placeOf = (w: Waa) => (w.position.state === "beached" ? `${w.position.moku}:${w.position.sea}` : w.position.sea);
+
+export function waaStacks(state: GameState, planned?: Set<string>): WaaStack[] {
+	const places = new Map<string, Map<string, Waa[]>>();
+	for (const w of Object.values(state.waa)) {
+		const here = places.get(placeOf(w)) ?? new Map<string, Waa[]>();
+		const who = `${w.owner}:${planned?.has(w.id) ? 1 : 0}`;
+		here.set(who, [...(here.get(who) ?? []), w]);
+		places.set(placeOf(w), here);
+	}
+	const out: WaaStack[] = [];
+	for (const here of places.values()) {
+		const keys = [...here.keys()].sort();
+		keys.forEach((key, i) => {
+			const waa = here.get(key)!;
+			const p = waa[0].position;
+			// side by side: at sea, under the zone's label
+			const [x, y] = p.state === "beached" ? beachPoint(p.moku, p.sea) : labelPoint(p.sea);
+			out.push({ owner: waa[0].owner, planned: key.endsWith(":1"), waa, at: [x + (i - (keys.length - 1) / 2) * (WAA_W + 12), p.state === "beached" ? y : y + 10] });
+		});
+	}
+	return out;
+}
+
+// Where a waʻa is drawn
+export function waaPoint(state: GameState, w: Waa, planned?: Set<string>): [number, number] {
+	return waaStacks(state, planned).find((s) => s.waa.some((x) => x.id === w.id))?.at ?? labelPoint(w.position.sea);
 }
 
 function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
@@ -193,6 +223,14 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 		}
 		svg.appendChild(layer);
 	}
+	if (opts.marks?.length) {
+		const layer = el("g", { class: "battles" });
+		for (const id of opts.marks) {
+			const [x, y] = labelPoint(id);
+			layer.appendChild(el("circle", { cx: x, cy: y, r: 26, class: "mark-ring" }));
+		}
+		svg.appendChild(layer);
+	}
 	if (opts.badges?.size) {
 		const layer = el("g", { class: "badges" });
 		for (const [id, text] of opts.badges) {
@@ -211,7 +249,9 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 			const w = m.icon === "peleleu" ? PELELEU_W : isWaa ? WAA_W : ICON_W;
 			const h = m.icon === "peleleu" ? PELELEU_H : isWaa ? WAA_H : ICON_H;
 			const icon = unitIcon(m.icon, m.colour, m.from[0] - w / 2, m.from[1] - h / 2, w, h, m.count, "");
+			if ((m.waa ?? 1) > 1) icon.appendChild(stackBadge(m.from[0] - w / 2, m.from[1] - h / 2, m.waa!));
 			layer.appendChild(icon);
+			if (m.via) icon.dataset.via = JSON.stringify(m.via);
 			const dx = m.to[0] - m.from[0];
 			const dy = m.to[1] - m.from[1];
 			// Started once the element is in the document (see startMovers)
@@ -316,31 +356,54 @@ function unitLayer(state: GameState, players: Map<number, Player>, opts: BoardVi
 	return layer;
 }
 
+const UNIT_LIST = (units: Unit[]): string =>
+	UNIT_ORDER.map((t) => [t, units.filter((u) => u.type === t).length] as const).filter(([, n]) => n).map(([t, n]) => `${UNIT_STATS[t].name}${n > 1 ? ` ×${n}` : ""}`).join(", ");
+
+// One picture for each stack: how many waʻa at the top left (if more than one), how many
+// units are aboard them at the bottom right
 function waaLayer(state: GameState, players: Map<number, Player>, opts: BoardViewOptions): SVGGElement {
 	const layer = el("g", { class: "waa" });
-	for (const w of Object.values(state.waa)) {
-		const [x, y] = waaPoint(state, w);
-		const cargo = Object.values(state.units).filter((u) => u.location.at === "waa" && u.location.waa === w.id).length;
-		const p = players.get(w.owner)!;
-		const tip = `${w.name} (${p.name}) · ${cargo}/${WAA_STATS[w.type].capacity} aboard${opts.planned?.has(w.id) ? " — planned position" : ""}`;
-		const [iw, ih] = w.type === "peleleu" ? [PELELEU_W, PELELEU_H] : [WAA_W, WAA_H];
-		const g = unitIcon(waaIcon(w.type), p.colour, x - iw / 2, y - ih / 2, iw, ih, cargo, tip, true);
-		if (opts.selectedWaa === w.id) g.classList.add("selected");
-		if (opts.planned?.has(w.id)) g.classList.add("planned");
+	const crews = new Map<string, Unit[]>();
+	for (const u of Object.values(state.units)) if (u.location.at === "waa") crews.set(u.location.waa, [...(crews.get(u.location.waa) ?? []), u]);
+	for (const stack of waaStacks(state, opts.planned)) {
+		const [x, y] = stack.at;
+		const p = players.get(stack.owner)!;
+		const aboard = (w: Waa) => crews.get(w.id) ?? [];
+		const line = (w: Waa) => `${w.name ? `${w.name}${w.type === "peleleu" ? " (peleleu)" : ""}: ` : ""}${aboard(w).length}/${WAA_STATS[w.type].capacity} aboard${aboard(w).length && w.name ? ` (${UNIT_LIST(aboard(w))})` : ""}`;
+		const note = stack.planned ? " — planned position" : "";
+		const several = stack.waa.length > 1;
+		const tip = several ? `${p.name}: ${stack.waa.length} waʻa${note}\n${stack.waa.map((w) => `• ${line(w)}`).join("\n")}${opts.onWaaClick ? "\nClick to choose one" : ""}` : `${p.name}'s waʻa${note}\n${line(stack.waa[0])}`;
+		const big = stack.waa.some((w) => w.type === "peleleu");
+		const [iw, ih] = big ? [PELELEU_W, PELELEU_H] : [WAA_W, WAA_H];
+		const g = unitIcon(big ? "peleleu" : "waa", p.colour, x - iw / 2, y - ih / 2, iw, ih, stack.waa.reduce((n, w) => n + aboard(w).length, 0), tip, true);
+		g.dataset.waa = stack.waa.map((w) => w.id).join(" ");
+		if (several) g.appendChild(stackBadge(x - iw / 2, y - ih / 2, stack.waa.length));
+		if (stack.waa.some((w) => w.id === opts.selectedWaa)) g.classList.add("selected");
+		if (stack.planned) g.classList.add("planned");
 		if (opts.onWaaClick) {
 			g.classList.add("clickable");
-			if (opts.mine === w.owner) g.classList.add("mine");
+			if (opts.mine === stack.owner) g.classList.add("mine");
 			// a bigger area to click than the picture
 			g.prepend(el("rect", { x: x - iw / 2 - 5, y: y - ih / 2 - 5, width: iw + 10, height: ih + 10, class: "hit" }));
 			g.addEventListener("click", (e) => {
 				e.stopPropagation();
-				opts.onWaaClick!(w.id);
+				opts.onWaaClick!(stack.waa.map((w) => w.id));
 			});
 		}
 		layer.appendChild(g);
 	}
-	layer.append(...layer.querySelectorAll(".unit:not(.planned) > .count")); // on top, clear of the next waʻa along
+	layer.append(...layer.querySelectorAll(".unit:not(.planned) > .count")); // on top, clear of the next stack along
 	return layer;
+}
+
+// How many waʻa are in a stack: a white disc, so it isn't taken for the units aboard
+function stackBadge(x: number, y: number, n: number): SVGGElement {
+	const g = el("g", { class: "waa-count" });
+	g.appendChild(el("circle", { cx: x, cy: y, r: 5 }));
+	const t = el("text", { x, y: y + 2.3 });
+	t.textContent = String(n);
+	g.appendChild(t);
+	return g;
 }
 
 function routeLayer(routes: Route[]): SVGGElement {
@@ -354,7 +417,7 @@ function routeLayer(routes: Route[]): SVGGElement {
 	}
 	for (const r of routes) {
 		if (r.points.length < 2) continue;
-		const d = r.points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
+		const d = r.dashed ? smooth(r.points) : r.points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
 		const shadow = el("path", { d, class: "route-shadow" });
 		if (r.key) shadow.dataset.route = r.key;
 		layer.appendChild(shadow);
@@ -386,6 +449,14 @@ export function startMovers(svg: Element, ms: number): void {
 	for (const icon of svg.querySelectorAll<SVGGElement>(".movers .unit")) {
 		const dx = Number(icon.dataset.dx);
 		const dy = Number(icon.dataset.dy);
+		if (icon.dataset.via) {
+			const pts = JSON.parse(icon.dataset.via) as [number, number][];
+			const gone = [0];
+			for (let i = 1; i < pts.length; i++) gone.push(gone[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+			const all = gone[gone.length - 1] || 1;
+			icon.animate(pts.map(([x, y], i) => ({ offset: gone[i] / all, transform: `translate(${x - pts[0][0]}px, ${y - pts[0][1]}px)` })), { duration: ms, easing: "ease-in-out", fill: "forwards" });
+			continue;
+		}
 		icon.animate([{ transform: "translate(0px, 0px)" }, { transform: `translate(${dx}px, ${dy}px)` }], {
 			duration: ms,
 			easing: "ease-in-out",

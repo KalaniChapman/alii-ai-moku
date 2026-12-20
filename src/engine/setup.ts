@@ -12,6 +12,7 @@
 // This avoids 4 email round trips per player that turn-by-turn placement would need.
 // With "random" placement, the engine makes every player's setup at random.
 
+import { noteSeason } from "./history";
 import { PRINCIPAL_MOKU, hasBeach, landNeighbours, moku } from "./board";
 import { nextFloat, shuffle, type Rng } from "./rng";
 import { ALII_ESCORT, DEAL_CHART, SETUP_EXTRA_UNITS, SETUP_MAX_EXTRA_PER_MOKU } from "./rules";
@@ -206,6 +207,7 @@ function applyAllSetups(state: GameState): void {
 	state.turnOrder = computeTurnOrder(state);
 	state.phase = { name: "kauwela", submitted: {} };
 	log(state, "Setup complete. Kauwela begins.");
+	noteSeason(state, "start", 0);
 }
 
 // "Random" placement: every player's starting units placed at random, straight away

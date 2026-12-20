@@ -351,7 +351,7 @@ def answers(s):
 def fleet(s):
 	s.setup(mana=[3, 1, 1, 1], units={"hana": [0, "pololu"], "kaupo": [0, "pololu"], "honuaula": [0, "pololu pololu"], "wailuku": [0, "pololu"], "kahoolawe": [1, "pololu"]}, waa=[[0, None, "m3", "alii koa maa"], [0, None, "m3", "pololu pololu pololu pikoi"], [0, "honuaula", "m4"]])
 	s.look(1040, 440, 260)
-	s.mark(1, 1169, 592); s.mark(2, 1201, 592); s.mark(3, 1103, 522)
+	s.mark(1, 1185, 592); s.mark(2, 1103, 522)
 	r = s.g.locator("#board").bounding_box()
 	s.save("fleet", clip=(r["x"], r["y"] + 60, r["width"], 560), settle=200)
 
