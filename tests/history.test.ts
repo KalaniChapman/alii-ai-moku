@@ -50,7 +50,8 @@ describe("the history of a game", () => {
 	});
 
 	it("can be worked out from the log for a game begun before it was kept", () => {
-		for (const [players, seed] of [[2, 1], [4, 2], [4, 3], [3, 4]]) {
+		// (in the last two, players with no units go out while they still hold moku)
+		for (const [players, seed] of [[2, 1], [4, 2], [4, 3], [3, 4], [4, 9], [4, 27]]) {
 			const { s } = playOut(players, seed, 14);
 			const real = s.history!;
 			const last = real[real.length - 1];
@@ -58,6 +59,10 @@ describe("the history of a game", () => {
 			const worked = [...historyFromLog(old, last.round, last.stage), last];
 			expect(worked.map((h) => `${h.round}${h.stage} ${h.owner} ${h.out}`)).toEqual(real.map((h) => `${h.round}${h.stage} ${h.owner} ${h.out}`));
 			expect(seasonsOf(old).map((h) => h.owner)).toEqual(real.map((h) => h.owner));
+			// mana too, and where only some seasons were kept in full
+			expect(seasonsOf(old).map((h) => h.mana)).toEqual(real.map((h) => h.mana));
+			const part = real.map((h, i) => (i < real.length / 2 ? { ...h, mana: undefined } : h));
+			expect(seasonsOf({ ...s, history: part }).map((h) => h.mana)).toEqual(real.map((h) => h.mana));
 			// and it's carried on from there
 			if (s.phase.name !== "over") {
 				let t: GameState = { ...old };

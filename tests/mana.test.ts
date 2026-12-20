@@ -228,6 +228,7 @@ describe("aliʻi death, assassination and promotion", () => {
 	it("a leaderless player's hired koa can take command the Makahiki after, if it survives", () => {
 		let s = game();
 		delete s.units[aliiOf(s, 0)!.id];
+		addUnit(s, "pololu", 0, { at: "moku", moku: "waialua" }); // enough to stay in the game
 		s = toHiring(s); // no one to promote
 		expect(promotionFor(s, 0)).toBeUndefined();
 		s = hire(s, 0, { hire: { koa: 1, pikoi: 1 }, units: [{ moku: "waialua", type: "koa" }, { moku: "koolauloa", type: "pikoi" }], waa: [] });
@@ -379,6 +380,26 @@ describe("income, hiring and placement", () => {
 		const s = toHiring(game()); // 7 puaʻa
 		const bad: HiringOrder = { hire: { pololu: 2, pikoi: 1 }, units: [{ moku: "waialua", type: "pololu" }, { moku: "waialua", type: "pololu" }, { moku: "waialua", type: "pikoi" }], waa: [] };
 		expect(validateHiring(s, 0, bad).join()).toContain("spread them out");
+	});
+
+	it("puts out a player with no units, whose moku become unclaimed and whose waʻa are removed", () => {
+		const s = createGame(["Kalani", "Pat", "Dennis"], 1);
+		s.round = 4;
+		s.phase = { name: "makahiki", step: "consolidation", submitted: {} };
+		s.turnOrder = [0, 1, 2];
+		for (const [m, p] of [["waialua", 0], ["ewa", 1], ["hana", 2], ["hilo", 2]] as const) s.owner[m] = p;
+		addUnit(s, "alii", 0, { at: "moku", moku: "waialua" });
+		const w = addWaa(s, "waa", 1, { state: "sea", sea: "o2" }); // Pat's last unit is at sea: still in
+		addUnit(s, "pololu", 1, { at: "waa", waa: w.id });
+		const left = addWaa(s, "waa", 2, { state: "beached", moku: "hana", sea: "m3" }); // Dennis has moku, a waʻa and a training ground, but no one
+		s.players[2].trainingGround = "hilo";
+		const t = toHiring(s);
+		expect(t.players.map((p) => p.eliminated)).toEqual([false, false, true]);
+		expect([t.owner.hana, t.owner.hilo, t.waa[left.id], t.players[2].trainingGround]).toEqual([null, null, undefined, null]);
+		expect(t.owner.ewa).toBe(1);
+		expect(Object.values(t.units).some((u) => u.owner === 2)).toBe(false); // no lua trained
+		expect(t.turnOrder).not.toContain(2);
+		expect(t.phase.name === "makahiki" && t.phase.step === "hiring" && 2 in t.phase.grants).toBe(false);
 	});
 
 	it("leaves no moku without a new unit while another has two", () => {

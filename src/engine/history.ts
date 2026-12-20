@@ -3,7 +3,7 @@
 // what everyone could see.
 
 import { MAJOR_ISLANDS, MOKU, SEAS, region, type RegionId } from "./board";
-import type { UnitType } from "./rules";
+import { STARTING_MANA, type UnitType } from "./rules";
 import type { BattleReport, GameState, Highlight, PlayerId, Season, Unit, Waa } from "./types";
 
 const LETTER: Record<UnitType, string> = { pololu: "p", pikoi: "k", koa: "o", ihe: "i", maa: "m", lua: "l", alii: "a" };
@@ -155,8 +155,10 @@ export function historyFromLog(state: GameState, round: number, stage: Season["s
 			const i = byMoku.get(from === undefined ? rest : rest.slice(0, -(from.length + 6)));
 			if (i !== undefined) changes.push({ ...where, i, from: from === undefined ? "-" : String(byPlayer.get(from)) });
 		}
-		const gone = [...byPlayer.keys()].find((n) => l.text === `${n} has nothing left and is out of the game`);
+		const gone = [...byPlayer.keys()].find((n) => l.text === `${n} has no units left and is out of the game` || l.text === `${n} has nothing left and is out of the game`);
 		if (gone !== undefined) changes.push({ ...where, i: -1, from: "", out: byPlayer.get(gone) });
+		const freed = [...byPlayer.keys()].find((n) => l.text.startsWith(`${n}'s moku are unclaimed again: `));
+		if (freed !== undefined) for (const m of l.text.slice(`${freed}'s moku are unclaimed again: `.length).split("; ")) if (byMoku.has(m)) changes.push({ ...where, i: byMoku.get(m)!, from: String(byPlayer.get(freed)) });
 		// moku whose troops went over: theirs had been whoever lost their last aliʻi
 		const over = l.text.match(/^The troops in (.+) go over to /);
 		const lost = state.log.slice(0, state.log.indexOf(l)).reverse().find((x) => x.round === l.round && / has no one left to lead them\.$/.test(x.text))?.text.replace(/ has no one left to lead them\.$/, "");
@@ -193,16 +195,35 @@ function unwind(state: GameState, seasons: Season[], changes: { round: number; s
 // The seasons so far, for watching
 export function seasonsOf(state: GameState): Season[] {
 	if (state.phase.name === "draft" || state.phase.name === "setup") return [];
-	if (state.history?.length) return state.history;
+	if (state.history?.length) return withMana(state, state.history);
 	const over = state.phase.name === "over";
 	const makahiki = state.phase.name === "makahiki";
 	// the season in hand hasn't been noted: finish with the board as it is now
 	const round = over || makahiki ? state.round : state.round - 1;
 	const past = historyFromLog(state, round, makahiki ? "kauwela" : "makahiki");
-	if (round < 1) return past;
+	if (round < 1) return withMana(state, past);
 	const s = { ...state, history: past };
 	noteSeason(s, makahiki ? "kauwela" : "makahiki", round);
-	return s.history;
+	return withMana(state, s.history);
+}
+
+// Seasons worked out from the log, with everyone's mana filled in from it as well. It
+// changes only in a Makahiki: the reckoning, then starting again at 0 under a new aliʻi.
+function withMana(state: GameState, seasons: Season[]): Season[] {
+	if (seasons.every((s) => s.mana)) return seasons;
+	const changes = state.log.flatMap((l) => {
+		for (const p of state.players) {
+			const m = l.text.startsWith(`${p.name}: mana `) ? l.text.slice(p.name.length).match(/^: mana -?\d+ → (-?\d+) /) : null;
+			if (m) return [{ round: l.round, player: p.id, to: Number(m[1]) }];
+			if (l.text === `${p.name}'s mana starts again at 0 under the new aliʻi`) return [{ round: l.round, player: p.id, to: 0 }];
+		}
+		return [];
+	});
+	const mana = state.players.map(() => STARTING_MANA);
+	return seasons.map((s) => {
+		if (s.stage === "makahiki") for (const c of changes) if (c.round === s.round) mana[c.player] = c.to;
+		return s.mana ? s : { ...s, mana: mana.slice() };
+	});
 }
 
 export function seasonName(s: Season): string {

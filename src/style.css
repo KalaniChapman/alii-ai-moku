@@ -380,3 +380,4 @@ svg.pointing .route:not(.hot), svg.pointing .route-shadow:not(.hot) { opacity: 0
 .rc-hit { fill: transparent; cursor: pointer; }
 .rc-list { padding-left: 0; list-style: none; font-size: 13px; }
 .rc-list li { margin: 5px 0; }
+.rc-key { color: #ffd54a; }

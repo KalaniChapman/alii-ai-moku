@@ -105,16 +105,19 @@ function defections(state: GameState, pid: PlayerId, killer: PlayerId | undefine
 	if (!exposed.length) log(state, `None of their moku stands alone against ${killerName}; their troops stay loyal`, step);
 }
 
-// A player with nothing left (no units, no waʻa, no moku) is out of the game. While they
-// hold a moku they still collect its income and can raise new forces.
+// A player with no units left, ashore or afloat, is out of the game. Their makaʻāinana have
+// no one to hold out for: the moku they kept become unclaimed, and their waʻa are given up.
 function checkEliminated(state: GameState, step?: string): void {
 	for (const p of state.players) {
-		if (p.eliminated) continue;
-		if (unitsOf(state, p.id).length || Object.values(state.waa).some((w) => w.owner === p.id) || MOKU.some((m) => state.owner[m.id] === p.id)) continue;
+		if (p.eliminated || unitsOf(state, p.id).length) continue;
 		p.eliminated = true;
 		p.trainingGround = null;
 		state.turnOrder = state.turnOrder.filter((id) => id !== p.id);
-		log(state, `${p.name} has nothing left and is out of the game`, step);
+		log(state, `${p.name} has no units left and is out of the game`, step);
+		const held = MOKU.filter((m) => state.owner[m.id] === p.id);
+		for (const m of held) setOwner(state, m.id, null);
+		if (held.length) log(state, `${p.name}'s moku are unclaimed again: ${held.map((m) => m.name).join("; ")}`, step);
+		for (const w of Object.values(state.waa)) if (w.owner === p.id) delete state.waa[w.id];
 	}
 }
 
@@ -195,6 +198,7 @@ const emptyGrant = (): Grant => ({ units: [], waa: [], trainingGround: false });
 export function manaPhase(state: GameState, step = "Mana"): { grants: Record<PlayerId, Grant>; promotions: Record<PlayerId, Promotion> } {
 	const grants: Record<PlayerId, Grant> = {};
 	const reports: Record<PlayerId, ManaReport> = {};
+	checkEliminated(state, step); // before any income, gifts or training
 	for (const pid of state.turnOrder) {
 		const p = state.players[pid];
 		if (p.eliminated) continue;
@@ -292,7 +296,7 @@ export function manaPhase(state: GameState, step = "Mana"): { grants: Record<Pla
 		p.puaa = total;
 		reports[pid] = { before, change, after, lines, effects, income: { moku: fromMoku, level, drop: dropPuaa, total }, ...(aliiDied ? { newAlii: true } : {}) };
 	}
-	checkEliminated(state, step);
+	checkEliminated(state, step); // the last of a player's units may have deserted
 	// 6. who could take over, for those without an aliʻi (chosen with the hiring; promoted at the end of the Makahiki)
 	const promotions: Record<PlayerId, Promotion> = {};
 	for (const pid of state.turnOrder) {

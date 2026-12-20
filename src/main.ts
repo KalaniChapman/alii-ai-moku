@@ -2944,7 +2944,7 @@ function goToSeason(i: number): void {
 }
 
 // One number for each player, season by season: moku held, or mana. Clicking goes to that
-// season. (Seasons worked out from an older game's log have no mana, so its lines start later.)
+// season.
 function recapChart(of: "moku" | "mana"): string {
 	const { seasons, i } = recap!;
 	const value = (s: Season, p: PlayerId): number | undefined => (of === "moku" ? mokuHeld(s, p) : s.mana?.[p]);
@@ -2993,9 +2993,10 @@ function recapPanel(): string {
 			<span class="speeds">${(Object.keys(SPEEDS) as Speed[]).map((v) => `<button class="speed ${recapSpeed === v ? "on" : ""}" data-act="rc-speed" data-speed="${v}">${v}</button>`).join("")}</span>
 		</div>
 		<h3>Moku held</h3>${recapChart("moku")}
-		${r.seasons.some((x) => x.mana) ? `<h3>Mana</h3>${recapChart("mana")}` : ""}
+		<h3>Mana</h3>${recapChart("mana")}
 		<ol class="players rc-held">${held.map(({ p, n }) => `<li><span class="swatch" style="background:${p.colour}"></span>${esc(p.name)} <span class="stat">${s.out.includes(p.id) ? "out" : `${n} moku${s.mana ? ` · mana ${s.mana[p.id]}` : ""}`}</span></li>`).join("")}</ol>
-		${s.units === undefined ? `<p class="hint">This game began before full histories were kept, so its early rounds show who held each moku, but not the units or mana.</p>` : ""}
+		${s.units === undefined ? `<p class="hint">This game began before full histories were kept, so its early rounds show who held each moku, but not where the units were.</p>` : ""}
+		<p class="hint"><span class="rc-key">▲</span> A highlight: something in the list below happened then. Click a chart to go there.</p>
 		<button class="primary" data-act="rc-close">${last ? "Close" : "Stop watching"}</button>
 		${highlights.length ? `<h3>Highlights</h3><ul class="rc-list">${highlights.join("")}</ul>` : ""}</div>`;
 }
@@ -3193,6 +3194,14 @@ function playbackPanel(): string {
 	let html = `<div class="panel playback"><h2>${esc(title)}</h2>`;
 	html += `<div class="pb-mode">${(["moves", "steps"] as ReplayMode[]).map((m) => `<button class="mode ${replayMode === m ? "on" : ""}" data-act="pb-mode" data-mode="${m}">${m === "moves" ? "One move at a time" : "Whole steps"}</button>`).join("")}</div>`;
 	html += `<label class="pb-battles"><input type="checkbox" data-act="pb-battles" ${showBattles ? "checked" : ""}> Play out battles, dice by dice</label>`;
+	// above the text, so they stay put as it grows and shrinks
+	const unit = replayMode === "moves" ? "move" : "step";
+	html += `<div class="pb-controls">
+		<button data-act="pb-prev" ${pb.i === 0 ? "disabled" : ""} title="Previous ${unit}">◀</button>
+		<button data-act="pb-play">${pb.playing ? "Pause" : last ? "Replay" : "Play"}</button>
+		<button data-act="pb-next" ${last ? "disabled" : ""} title="Next ${unit}">▶</button>
+		<span class="speeds">${(Object.keys(SPEEDS) as Speed[]).map((s) => `<button class="speed ${pb.speed === s ? "on" : ""}" data-act="pb-speed" data-speed="${s}">${s}</button>`).join("")}</span>
+	</div>`;
 	html += `<p class="step-no">${esc(stepHeading(pb, f))}</p>`;
 	if (f.player !== undefined) {
 		const p = game.players[f.player];
@@ -3205,13 +3214,6 @@ function playbackPanel(): string {
 		if (cut >= 0) lines = [...lines.slice(0, cut), "⚔ The battle is being fought…"];
 	}
 	html += lines.length ? `<ul class="log">${lines.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="hint">${f.label === "Start" ? "Positions as orders begin." : "Nothing happened in this step."}</p>`;
-	const unit = replayMode === "moves" ? "move" : "step";
-	html += `<div class="pb-controls">
-		<button data-act="pb-prev" ${pb.i === 0 ? "disabled" : ""} title="Previous ${unit}">◀</button>
-		<button data-act="pb-play">${pb.playing ? "Pause" : last ? "Replay" : "Play"}</button>
-		<button data-act="pb-next" ${last ? "disabled" : ""} title="Next ${unit}">▶</button>
-		<span class="speeds">${(Object.keys(SPEEDS) as Speed[]).map((s) => `<button class="speed ${pb.speed === s ? "on" : ""}" data-act="pb-speed" data-speed="${s}">${s}</button>`).join("")}</span>
-	</div>`;
 	const next = inConsolidation() ? "consolidation" : inHiring() ? "hiring and placement" : game.phase.name === "over" ? "the final board" : `planning round ${game.round}`;
 	html += `<button class="primary" data-act="pb-end">${last ? "Continue to" : "Skip to"} ${next}</button></div>`;
 	return html;

@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 21 December 2026 (rev. 39)
+Last updated: 21 December 2026 (rev. 40)
 
 ## Goal
 
@@ -39,7 +39,7 @@ open a link, submit their orders, and can watch the board at any time.
 | Makaʻāinana | The commoners hold a moku for its last player when all that player's units leave, and sail waʻa that have no units aboard. They never fight. A fleet with no units on any of its waʻa is captured outright by any enemy fleet with units that meets it: no roll, no slipping away, no attack used, whatever either side's stance. Two such fleets always pass by. After a sea battle the winner captures all the loser's waʻa. | Decided 21 Dec, replacing the 4+ capture roll and the spare unit to crew a prize. Before, two empty waʻa "fought", and empty ones could accept battle under their owner's "engage" stance. |
 | Waʻa stacks | A player's waʻa in one place are drawn as one picture: a white disc counts the waʻa, the number at the lower right the units aboard. Pointing lists each by name with its units; clicking a stack asks which. No two waʻa share a name. | Requested 21 Dec. |
 | Sea routes | Planned voyages and replays go round islands (`src/ui/seaPath.ts`: shortest way over water, through the zones ordered). | Requested 21 Dec. |
-| The recap | "Watch the story so far" and "Watch the whole game": the board at the end of each season, pausing on turning points, with charts of moku held and mana. The history is kept in the game (`src/engine/history.ts`, about 1 KB a season, public facts only). For games begun earlier, who held what is worked back from the log, without unit positions. | Requested 21 Dec. |
+| The recap | "Watch the story so far" and "Watch the whole game": the board at the end of each season, pausing on turning points, with charts of moku held and mana. The history is kept in the game (`src/engine/history.ts`, about 1 KB a season, public facts only). For games begun earlier, who held what, and everyone's mana, are worked back from the log, without unit positions. | Requested 21 Dec. |
 | My games | One list of online games and those in this browser, with finished ones apart. A finished game isn't reopened on returning to the site. Any game can be deleted; one with other people in it is left instead, and the computer takes the seat. | Requested 21 Dec. Needs `supabase/004_leaving_games.sql`. |
 | Which bot stands in | Chosen when leaving or handing over a seat; the host sets the usual one when creating a game, and can change any computer seat later: carefully (holds and defends) or to win (attacks). | Requested 21 Dec. |
 | Scuttling wa'a | A planning order: destroy one of your own beached wa'a | Confirmed 8 Dec. Rare, but lets a defender keep wa'a out of an attacker's hands. |
@@ -186,7 +186,7 @@ These are my working assumptions. Tell me if any is wrong.
 10. **Single combat details:** a regular champion is the side's best unit: lua, then koa, maʻa, ihe, pīkoi, pololū. Ihe and maʻa strike with their missile value each round. If both sides challenge, an aliʻi challenge comes first, then the attacker's. Defenders who honour a lost duel withdraw unharmed, as they would ahead of a landing. After a duel, a battle that follows has no free attack on a landing (only the champion came ashore). The duel counts as the battle won or lost, unless the loser fights on, in which case the battle's result counts instead.
 11. **Battles for mana:** withdrawing when enemies land is not a battle: no mana won or lost.
 12. **Leaderless players:** a player with no aliʻi and no one to promote keeps playing with the troops that stay loyal: they hold their moku, collect income, hire, and earn mana. A koa or better that they hire can be promoted at the next Makahiki (mana resets to 0 then).
-13. **Elimination:** a player is out only when they have nothing left: no units, no waʻa and no moku. While they hold a moku they still collect its income.
+13. **Elimination** (decided 21 Dec): a player with no units, ashore or aboard waʻa, is out. Checked as the Makahiki begins, after consolidation and before income, gifts and training, and again once deserters have left. Moku and waʻa kept only by makaʻāinana don't count: the moku become unclaimed and the waʻa are removed. (Before, a player stayed in while they had any unit, waʻa or moku.)
 14. **Promotion details:** units placed this Makahiki aren't candidates until the next one. If every candidate dies during a round of waiting, the player is leaderless (no defection check, as their aliʻi wasn't killed that round).
 15. **Gifts:** units from mana levels are placed with the hired units and follow the same spreading rule. The aliʻi's extra moves and attacks follow the current level, as before.
 ## Running it locally (optional)
