@@ -2943,24 +2943,39 @@ function goToSeason(i: number): void {
 	nextSeason();
 }
 
-// Moku held by each player, season by season. Clicking it goes to that season.
-function recapChart(): string {
+// One number for each player, season by season: moku held, or mana. Clicking goes to that
+// season. (Seasons worked out from an older game's log have no mana, so its lines start later.)
+function recapChart(of: "moku" | "mana"): string {
 	const { seasons, i } = recap!;
-	const [W, H, L, R, T, B] = [292, 150, 20, 8, 8, 18];
+	const value = (s: Season, p: PlayerId): number | undefined => (of === "moku" ? mokuHeld(s, p) : s.mana?.[p]);
+	const all = seasons.flatMap((s) => game.players.map((p) => value(s, p.id))).filter((v): v is number => v !== undefined);
+	const top = Math.max(of === "moku" ? VICTORY_MOKU : 10, ...all);
+	const low = Math.min(0, ...all);
+	const [W, H, L, R, T, B] = [292, of === "moku" ? 150 : 130, 20, 8, 8, 18];
 	const x = (n: number) => L + (seasons.length > 1 ? (n * (W - L - R)) / (seasons.length - 1) : 0);
-	const top = Math.max(VICTORY_MOKU, ...seasons.flatMap((s) => game.players.map((p) => mokuHeld(s, p.id))));
-	const y = (n: number) => H - B - (n * (H - T - B)) / top;
-	const lines = game.players.map((p) => `<polyline points="${seasons.map((s, n) => `${x(n).toFixed(1)},${y(mokuHeld(s, p.id)).toFixed(1)}`).join(" ")}" style="stroke:${p.colour}"><title>${esc(p.name)}</title></polyline>`).join("");
-	const dots = game.players.map((p) => `<circle cx="${x(i)}" cy="${y(mokuHeld(seasons[i], p.id))}" r="3.5" style="fill:${p.colour}" />`).join("");
+	const y = (v: number) => H - B - ((v - low) * (H - T - B)) / (top - low);
+	// a player who is out has no mana to follow
+	const shown = (s: Season, p: PlayerId) => (of === "mana" && s.out.includes(p) ? undefined : value(s, p));
+	const lines = game.players.map((p) => {
+		const points = seasons.flatMap((s, n) => {
+			const v = shown(s, p.id);
+			return v === undefined ? [] : [`${x(n).toFixed(1)},${y(v).toFixed(1)}`];
+		});
+		return `<polyline points="${points.join(" ")}" style="stroke:${p.colour}"><title>${esc(p.name)}</title></polyline>`;
+	}).join("");
+	const dots = game.players.map((p) => {
+		const v = shown(seasons[i], p.id);
+		return v === undefined ? "" : `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" style="fill:${p.colour}" />`;
+	}).join("");
 	const marks = seasons.map((s, n) => (s.marks.some((m) => m.kind !== "lead") ? `<path class="rc-mark" d="M ${x(n)} ${H - B + 3} l 3 5 h -6 z" />` : "")).join("");
 	const each = (W - L - R) / Math.max(1, seasons.length - 1);
 	const hits = seasons.map((s, n) => `<rect class="rc-hit" data-act="rc-go" data-i="${n}" x="${x(n) - each / 2}" y="0" width="${each}" height="${H}"><title>${seasonName(s)}</title></rect>`).join("");
-	const rounds = seasons[seasons.length - 1].round;
-	return `<svg class="rc-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Moku held by each player over the game">
-		<line class="rc-axis" x1="${L}" y1="${y(0)}" x2="${W - R}" y2="${y(0)}" /><line class="rc-win" x1="${L}" y1="${y(VICTORY_MOKU)}" x2="${W - R}" y2="${y(VICTORY_MOKU)}" />
-		<text x="${L - 4}" y="${y(0) + 3}" text-anchor="end">0</text><text x="${L - 4}" y="${y(VICTORY_MOKU) + 3}" text-anchor="end">${VICTORY_MOKU}</text>
+	const label = (v: number) => `<text x="${L - 4}" y="${y(v) + 3}" text-anchor="end">${String(v).replace("-", "−")}</text>`;
+	const goal = of === "moku" ? `<line class="rc-win" x1="${L}" y1="${y(VICTORY_MOKU)}" x2="${W - R}" y2="${y(VICTORY_MOKU)}" />${label(VICTORY_MOKU)}` : label(top);
+	return `<svg class="rc-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${of === "moku" ? "Moku held by each player" : "Each player's mana"} over the game">
+		<line class="rc-axis" x1="${L}" y1="${y(0)}" x2="${W - R}" y2="${y(0)}" />${label(0)}${goal}${low < -1 ? label(low) : ""}
 		<line class="rc-now" x1="${x(i)}" y1="${T}" x2="${x(i)}" y2="${H - B}" />${lines}${dots}${marks}
-		<text x="${W - R}" y="${H - 2}" text-anchor="end">round ${rounds}</text>${hits}</svg>`;
+		<text x="${W - R}" y="${H - 2}" text-anchor="end">round ${seasons[seasons.length - 1].round}</text>${hits}</svg>`;
 }
 
 function recapPanel(): string {
@@ -2977,9 +2992,10 @@ function recapPanel(): string {
 			<button data-act="rc-next" ${last ? "disabled" : ""} title="Next season">▶</button>
 			<span class="speeds">${(Object.keys(SPEEDS) as Speed[]).map((v) => `<button class="speed ${recapSpeed === v ? "on" : ""}" data-act="rc-speed" data-speed="${v}">${v}</button>`).join("")}</span>
 		</div>
-		<h3>Moku held</h3>${recapChart()}
+		<h3>Moku held</h3>${recapChart("moku")}
+		${r.seasons.some((x) => x.mana) ? `<h3>Mana</h3>${recapChart("mana")}` : ""}
 		<ol class="players rc-held">${held.map(({ p, n }) => `<li><span class="swatch" style="background:${p.colour}"></span>${esc(p.name)} <span class="stat">${s.out.includes(p.id) ? "out" : `${n} moku${s.mana ? ` · mana ${s.mana[p.id]}` : ""}`}</span></li>`).join("")}</ol>
-		${s.units === undefined ? `<p class="hint">This game began before full histories were kept, so its early rounds show who held each moku, but not the units.</p>` : ""}
+		${s.units === undefined ? `<p class="hint">This game began before full histories were kept, so its early rounds show who held each moku, but not the units or mana.</p>` : ""}
 		<button class="primary" data-act="rc-close">${last ? "Close" : "Stop watching"}</button>
 		${highlights.length ? `<h3>Highlights</h3><ul class="rc-list">${highlights.join("")}</ul>` : ""}</div>`;
 }

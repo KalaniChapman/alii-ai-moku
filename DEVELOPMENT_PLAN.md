@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 21 December 2026 (rev. 38)
+Last updated: 21 December 2026 (rev. 39)
 
 ## Goal
 
@@ -39,7 +39,7 @@ open a link, submit their orders, and can watch the board at any time.
 | Makaʻāinana | The commoners hold a moku for its last player when all that player's units leave, and sail waʻa that have no units aboard. They never fight. A fleet with no units on any of its waʻa is captured outright by any enemy fleet with units that meets it: no roll, no slipping away, no attack used, whatever either side's stance. Two such fleets always pass by. After a sea battle the winner captures all the loser's waʻa. | Decided 21 Dec, replacing the 4+ capture roll and the spare unit to crew a prize. Before, two empty waʻa "fought", and empty ones could accept battle under their owner's "engage" stance. |
 | Waʻa stacks | A player's waʻa in one place are drawn as one picture: a white disc counts the waʻa, the number at the lower right the units aboard. Pointing lists each by name with its units; clicking a stack asks which. No two waʻa share a name. | Requested 21 Dec. |
 | Sea routes | Planned voyages and replays go round islands (`src/ui/seaPath.ts`: shortest way over water, through the zones ordered). | Requested 21 Dec. |
-| The recap | "Watch the story so far" and "Watch the whole game": the board at the end of each season, pausing on turning points, with a chart of moku held. The history is kept in the game (`src/engine/history.ts`, about 1 KB a season, public facts only). For games begun earlier, who held what is worked back from the log, without unit positions. | Requested 21 Dec. |
+| The recap | "Watch the story so far" and "Watch the whole game": the board at the end of each season, pausing on turning points, with charts of moku held and mana. The history is kept in the game (`src/engine/history.ts`, about 1 KB a season, public facts only). For games begun earlier, who held what is worked back from the log, without unit positions. | Requested 21 Dec. |
 | My games | One list of online games and those in this browser, with finished ones apart. A finished game isn't reopened on returning to the site. Any game can be deleted; one with other people in it is left instead, and the computer takes the seat. | Requested 21 Dec. Needs `supabase/004_leaving_games.sql`. |
 | Which bot stands in | Chosen when leaving or handing over a seat; the host sets the usual one when creating a game, and can change any computer seat later: carefully (holds and defends) or to win (attacks). | Requested 21 Dec. |
 | Scuttling wa'a | A planning order: destroy one of your own beached wa'a | Confirmed 8 Dec. Rare, but lets a defender keep wa'a out of an attacker's hands. |
