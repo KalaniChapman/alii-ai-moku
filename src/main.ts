@@ -115,6 +115,7 @@ let sDrafts: Record<PlayerId, SetupDraft> = {}; // starting units being placed
 let handover: PlayerId | null = null; // hot-seat privacy: waiting for this player to take the computer
 let selectedMoku: RegionId | null = null;
 let selectedWaa: WaaId | null = null;
+let fleetSel: WaaId[] | null = null; // several waʻa given orders together
 let stack: { ids: WaaId[]; picks: typeof picks; from: RegionId | null } | null = null; // a stack of waʻa clicked: which one? (picks: units waiting to board)
 let picks: Partial<Record<UnitType, number>> = {};
 let mode:
@@ -741,6 +742,7 @@ function resetSelection(): void {
 	selectedMoku = null;
 	selectedWaa = null;
 	stack = null;
+	fleetSel = null;
 	picks = {};
 	mode = { kind: "idle" };
 	windowNote = null;
@@ -855,7 +857,10 @@ function targetsForMode(): Set<RegionId> {
 		const last = mode.kind === "path" ? (mode.path.length ? mode.path[mode.path.length - 1] : mode.from) : selectedMoku!;
 		for (const n of landTargets(last)) t.add(n);
 	} else if (mode.kind === "waaShore" || mode.kind === "waaUnits") t.add(mode.moku);
-	else if (mode.kind === "idle" && selectedWaa && canPlan()) {
+	else if (mode.kind === "idle" && fleetSel && canPlan() && fleetTogether(fleetSel)) {
+		const d = fleetDestinations(fleetSel);
+		for (const x of [...d.seas, ...d.shores]) t.add(x);
+	} else if (mode.kind === "idle" && selectedWaa && canPlan()) {
 		const d = waaDestinations(selectedWaa);
 		for (const x of [...d.seas, ...d.shores]) t.add(x);
 	}
@@ -975,6 +980,10 @@ function onRegionClick(id: RegionId): void {
 		}
 		return draw();
 	}
+	if (mode.kind === "idle" && fleetSel && targetsForMode().has(id)) {
+		fleetSend(fleetSel, id);
+		return draw();
+	}
 	if (mode.kind === "idle" && selectedWaa && targetsForMode().has(id)) {
 		sendWaa(selectedWaa, id);
 		return draw();
@@ -1019,7 +1028,8 @@ function stackBody(ids: WaaId[]): string {
 		return mine ? `<button class="choice" data-act="open-waa" data-waa="${id}">${text}</button>` : `<p class="choice still">${text}</p>`;
 	}).join("");
 	const waiting = stack && Object.values(stack.picks).some(Boolean);
-	return (mine ? `<p>${waiting ? "Which waʻa should they board?" : "Which waʻa?"}</p>` : `<p class="hint">They belong to ${esc(game.players[game.waa[ids[0]].owner].name)}.</p>`) + rows;
+	const all = mine && canPlan() && ids.length > 1 ? `<button class="go" data-act="fleet-open">Give orders to all ${ids.length} together</button><p class="hint">They sail, land and fight as one fleet.</p>` : "";
+	return (mine ? `<p>${waiting ? "Which waʻa should they board?" : "Which waʻa?"}</p>` : `<p class="hint">They belong to ${esc(game.players[game.waa[ids[0]].owner].name)}.</p>`) + rows + all;
 }
 
 // The player's other waʻa where this one is, to go straight to them
@@ -1138,6 +1148,102 @@ function waaDestinations(waaId: WaaId): { seas: RegionId[]; shores: RegionId[] }
 	};
 }
 
+// ---- several waʻa given orders together ----
+
+// Are they all in the same place, once their orders so far are played out?
+function fleetTogether(ids: WaaId[]): boolean {
+	const after = navalPreview();
+	const at = ids.map((id) => after.waa[id]).filter(Boolean);
+	return at.length === ids.length && at.every((w) => placeOfWaa(w.position) === placeOfWaa(at[0].position) && w.position.sea === at[0].position.sea);
+}
+
+// Where all of them could go next
+function fleetDestinations(ids: WaaId[]): { seas: RegionId[]; shores: RegionId[] } {
+	const each = ids.map(waaDestinations);
+	const common = (k: "seas" | "shores") => each[0][k].filter((x) => each.every((d) => d[k].includes(x)));
+	return { seas: common("seas"), shores: common("shores") };
+}
+
+// Launch every waʻa from the beach, sharing out the units picked to go, the aliʻi first
+function fleetLaunch(ids: WaaId[]): void {
+	const w = navalPreview().waa[ids[0]];
+	if (w?.position.state !== "beached") return;
+	const chosen = pickedUnits(waaUnitPool(ids[0], "embark", w.position.moku)).sort((a, b) => Number(game.units[b]?.type === "alii") - Number(game.units[a]?.type === "alii"));
+	for (const id of ids) {
+		const share = chosen.splice(0, waaRoom(id));
+		if (share.length) addWaaAction(id, { type: "embark", moku: w.position.moku, units: share });
+		addWaaAction(id, { type: "launch" });
+	}
+	picks = {};
+}
+
+function fleetSend(ids: WaaId[], to: RegionId): void {
+	windowNote = null;
+	if (region(to).kind === "sea") {
+		const w = navalPreview().waa[ids[0]];
+		if (w?.position.state === "beached") fleetLaunch(ids);
+		for (const id of ids) if (navalPreview().waa[id]?.position.sea !== to) addWaaAction(id, { type: "move", to });
+	} else for (const id of ids) addWaaAction(id, { type: "beach", moku: to });
+}
+
+function fleetBody(ids: WaaId[]): string {
+	const after = navalPreview();
+	if (!fleetTogether(ids)) {
+		return `<p>These waʻa are no longer all in the same place, so give each its own orders.</p><div class="chips">${ids.filter((id) => game.waa[id]).map((id) => `<button class="chip" data-act="open-waa" data-waa="${id}"><i class="ic ic-waa"></i>${esc(game.waa[id].name)}</button>`).join("")}</div>`;
+	}
+	const ws = ids.map((id) => after.waa[id]);
+	const w = ws[0];
+	const cargo = ids.flatMap((id) => unitsOnWaa(after, id));
+	const room = ids.reduce((n, id) => n + waaRoom(id), 0);
+	const capacity = ws.reduce((n, x) => n + WAA_STATS[x.type].capacity, 0);
+	const d = fleetDestinations(ids);
+	const steps = Math.max(0, ...ids.map((id) => (draft().waa[id] ?? []).length));
+	let html = `<p class="stat">${ws.map((x) => esc(x.name)).join(", ")}</p>`;
+	if (steps) html += `<h4>Voyage</h4><ol class="steps voyage">${voyageSteps(ids[0], draft().waa[ids[0]] ?? [], false)}</ol><button class="link" data-act="fleet-undo">Undo the last step, for all</button>`;
+	if (w.position.state === "beached") {
+		const at = w.position.moku;
+		if (d.seas.length) {
+			const pool = waaUnitPool(ids[0], "embark", at);
+			const n = pickedUnits(pool).length;
+			html += transfer(pool, `In ${moku(at).name}`, `Aboard ${cargo.length + n}/${capacity}`, room, cargo);
+			html += `<div class="buttons"><button class="go" data-act="fleet-launch">${n ? `Launch all ${ids.length} with ${n} unit${n > 1 ? "s" : ""}` : `Launch all ${ids.length}`}</button></div>`;
+			if (d.seas.length > 1) html += `<p class="hint">…or click a highlighted sea zone to launch them all and sail there.</p>`;
+		} else html += `<p class="hint">They can't all leave the beach: give each its own orders.</p>`;
+	} else {
+		html += `<p>At sea in ${region(w.position.sea).name}. Aboard (${cargo.length}/${capacity}): ${cargo.length ? tally(cargo) : "no one"}.</p>`;
+		if (d.seas.length) html += `<h4>Sail to</h4><div class="chips">${chips("go", d.seas)}</div>`;
+		if (d.shores.length) html += `<h4>Beach at</h4><div class="chips">${chips("go", d.shores)}</div><p class="hint">Everyone aboard every waʻa comes ashore. On an enemy-held shore they land and fight as one force. To put only some ashore, give a waʻa its own orders.</p>`;
+		if (!d.seas.length && !d.shores.length) html += `<p class="hint">They have no more they can all do together.</p>`;
+	}
+	const sail = Math.min(...ids.map((id) => waaRange(after, after.waa[id], besideAlii(id)) - waaMovesPlanned(id)));
+	const acts = Math.min(...ids.map(waaActionsLeft));
+	html += `<p class="stat">${inKauwela() ? `Together they can sail ${Math.max(0, sail)} more sea zone${sail === 1 ? "" : "s"} and take ${Math.max(0, acts)} more action${acts === 1 ? "" : "s"}` : "One action, or one sea zone, for each"}.</p>`;
+	return html + `<p class="hint">Or open one of them: <span class="chips">${ids.map((id) => `<button class="chip" data-act="open-waa" data-waa="${id}">${esc(after.waa[id].name)}</button>`).join("")}</span></p>`;
+}
+
+// Other waʻa of this player landing on the same shore in the same step as this one's action
+// i: they'll fight as one force
+function landingTogether(waaId: WaaId, i: number, target: RegionId): { units: Unit[]; names: string[] } {
+	const out = { units: [] as Unit[], names: [] as string[] };
+	const own = game.waa[waaId];
+	if (!own) return out;
+	const step = waaSteps(own.position, (draft().waa[waaId] ?? []).slice(0, i + 1)).steps.length - 1;
+	for (const [id, acts] of Object.entries(draft().waa)) {
+		const w = game.waa[id];
+		if (id === waaId || !w) continue;
+		const groups = waaSteps(w.position, acts).steps;
+		const last = groups[step]?.[groups[step].length - 1];
+		if (!last || (last.type !== "beach" && last.type !== "land") || last.moku !== target) continue;
+		const upTo = groups.slice(0, step).flat().length + groups[step].length - 1;
+		const before = preview({ waa: { [id]: acts.slice(0, upTo) }, land: [] }).state;
+		const units = last.type === "beach" ? unitsOnWaa(before, id) : last.units.map((u) => before.units[u]).filter(Boolean);
+		if (!units.length) continue;
+		out.units.push(...units);
+		out.names.push(w.name);
+	}
+	return out;
+}
+
 // The orders that would take a waʻa along with the aliʻi's, step by step, with the units
 // picked to board it (or already aboard). Null if it can't, or they don't start together.
 function followOrders(waaId: WaaId): WaaAction[] | null {
@@ -1236,6 +1342,7 @@ function ordersWindow(): string {
 
 function windowBody(): { title: string; html: string } | null {
 	if (mode.kind === "path") return { title: mode.fromLanding ? `Marching on from ${moku(mode.from).name}` : `March from ${moku(mode.from).name}`, html: pathBody(mode) };
+	if (fleetSel && canPlan()) return { title: `Fleet of ${fleetSel.length} waʻa`, html: fleetBody(fleetSel) };
 	if (stack && game.waa[stack.ids[0]]) return { title: `${stack.ids.length} waʻa`, html: stackBody(stack.ids) };
 	if (selectedWaa && game.waa[selectedWaa]) return { title: `Waʻa ${esc(game.waa[selectedWaa].name)}`, html: waaBody(selectedWaa) };
 	if (selectedMoku && region(selectedMoku).kind === "moku") return { title: moku(selectedMoku).name, html: mokuBody(selectedMoku) };
@@ -2319,6 +2426,22 @@ function handleAction(act: string, data: DOMStringMap): void {
 				onWaaClick([data.waa!]);
 			}
 			return;
+		case "fleet-open": {
+			const ids = stack?.ids.filter((id) => game.waa[id]?.owner === planner) ?? [];
+			const waiting = stack?.picks ?? {};
+			resetSelection();
+			fleetSel = ids;
+			picks = waiting;
+			openWindow();
+			break;
+		}
+		case "fleet-launch":
+			if (fleetSel) fleetLaunch(fleetSel);
+			break;
+		case "fleet-undo":
+			for (const id of fleetSel ?? []) undoWaaStep(id);
+			picks = {};
+			break;
 		case "waa-launch":
 			if (selectedWaa) launchWaa(selectedWaa);
 			break;
@@ -3100,7 +3223,7 @@ function drawBoard(state: GameState, extra: { planned?: Set<string>; movers?: Mo
 			movers: extra.movers,
 			marks: extra.marks,
 			selected: watching || handover !== null ? null : selectedMoku ?? (mode.kind === "path" ? mode.from : null),
-			selectedWaa: watching || handover !== null ? null : selectedWaa,
+			selectedWaa: watching || handover !== null ? null : selectedWaa ?? fleetSel?.[0] ?? null,
 			targets: watching ? undefined : targetsForMode(),
 			routes: watching ? undefined : routes(),
 			badges: rankBadges(),
@@ -3486,16 +3609,20 @@ function voyageSteps(waaId: WaaId, actions: WaaAction[], editable: boolean): str
 			if (units.length) return `<li${fresh(`w:${waaId}:${i}:${units.join()}`)}>Launch with ${tally(units.map((id) => game.units[id]))}${x("rm-waa-action", `data-waa="${waaId}" data-i="${first}"`, "Remove this and later steps")}</li>`;
 		}
 		if (inKauwela() && a.type === "land") {
-			est = estimateText(a.units.map((id) => game.units[id]).filter(Boolean), a.moku, true);
+			const also = landingTogether(waaId, i, a.moku);
+			est = (also.names.length ? `<div class="hint">With ${esc(also.names.join(", "))}, landing here in the same step: one force.</div>` : "") + estimateText([...a.units.map((id) => game.units[id]).filter(Boolean), ...also.units], a.moku, true);
 			if (editable) est += inlandButton(a.units, a.moku);
 		}
 		if (inKauwela() && a.type === "beach" && unitsInMoku(game, a.moku).some((u) => u.owner !== planner)) {
 			// beaching on an enemy-held shore lands everyone aboard at that point in the plan
 			const before = preview({ waa: { [waaId]: actions.slice(0, i) }, land: [] }).state;
 			const aboard = unitsOnWaa(before, waaId);
+			const also = landingTogether(waaId, i, a.moku);
 			est = aboard.length
-				? `<div class="hint">Enemy-held: everyone aboard lands and fights.</div>` + estimateText(aboard, a.moku, true) + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "")
-				: `<div class="estimate bad">${emptyBeachNote(waaId, actions, i)}</div>`;
+				? `<div class="hint">Enemy-held: everyone aboard lands and fights${also.names.length ? `, with those from ${esc(also.names.join(", "))}, landing in the same step: one force` : ""}.</div>` + estimateText([...aboard, ...also.units], a.moku, true) + (editable ? inlandButton(aboard.map((u) => u.id), a.moku) : "")
+				: landingTogether(waaId, i, a.moku).names.length
+					? `<div class="hint">No one aboard: it beaches if those landing with it take the shore.</div>`
+					: `<div class="estimate bad">${emptyBeachNote(waaId, actions, i)}</div>`;
 		}
 		else if (a.type === "beach") {
 			// a friendly or empty shore: everyone aboard comes ashore as it beaches

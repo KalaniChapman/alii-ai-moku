@@ -246,6 +246,61 @@ function canReachShore(w: Waa, mokuId: string): boolean {
 	return hasBeach(mokuId, w.position.sea);
 }
 
+// Waʻa landing on the same enemy-held shore in the same step: everyone comes ashore together
+// and fights as one force. (If the shore has been cleared meanwhile, each simply lands.)
+function landTogether(state: GameState, pid: PlayerId, target: RegionId, landings: { w: Waa; action: Extract<WaaAction, { type: "beach" | "land" }> }[], ctx: Ctx, step: string): void {
+	const live = landings.filter((x) => state.waa[x.w.id] && x.w.owner === pid);
+	if (!enemyUnitsIn(state, target, pid).length || live.length === 1) {
+		for (const x of live) doWaaAction(state, x.w, x.action, ctx, step);
+		return;
+	}
+	const going: { w: Waa; action: (typeof live)[number]["action"]; units: Unit[] }[] = [];
+	const empty: typeof live = []; // no one aboard: they beach once the others have taken the shore
+	for (const { w, action } of live) {
+		const who = waaLabel(state, w);
+		const units = action.type === "beach" ? unitsOnWaa(state, w.id) : action.units.map((id) => state.units[id]).filter((u) => u && u.location.at === "waa" && u.location.waa === w.id);
+		if (!units.length) {
+			if (action.type === "beach") empty.push({ w, action });
+			continue;
+		}
+		if (!canAttack(ctx, units, landingAllowance(state, ctx, w, units, target))) {
+			log(state, `${who} stays off ${moku(target).name}: those aboard have no attacks left this Kauwela`, step);
+			continue;
+		}
+		going.push({ w, action, units });
+	}
+	const rest = () => {
+		for (const x of empty) {
+			if (enemyUnitsIn(state, target, pid).length) log(state, `${waaLabel(state, x.w)} stays off ${moku(target).name}: enemy units hold the shore and no one is aboard`, step);
+			else if (state.waa[x.w.id]) doWaaAction(state, x.w, x.action, ctx, step);
+		}
+	};
+	if (!going.length) return rest();
+	if (going.length === 1) {
+		doWaaAction(state, going[0].w, going[0].action, ctx, step);
+		return rest();
+	}
+	const force = going.flatMap((x) => x.units);
+	spendAttack(ctx, force);
+	log(state, `${state.players[pid].name}'s waʻa ${going.map((x) => x.w.name).join(", ").replace(/, ([^,]*)$/, " and $1")} land together at ${moku(target).name}, held by the enemy`, step);
+	// the sea they come from: where most of them are
+	const seas = going.map((x) => x.w.position.sea);
+	const from = seas.slice().sort((a, b) => seas.filter((z) => z === b).length - seas.filter((z) => z === a).length)[0];
+	const lead = going.find((x) => x.w.position.sea === from)!.w;
+	const end = attackMoku(state, force, target, { kind: "waa", waa: lead.id, sea: from }, step, ctx.battles, ctx.reports);
+	if (end !== "won") return rest(); // the survivors are still aboard their own waʻa
+	for (const { w, action } of going) {
+		if (!state.waa[w.id]) continue;
+		if (action.type === "beach") {
+			const seaId = w.position.sea;
+			for (const x of [w, ...followers(state, w, ctx)]) if (state.waa[x.id]) x.position = { state: "beached", moku: target, sea: seaId };
+		}
+	}
+	for (const u of force) if (state.units[u.id]) ctx.cameBySea.add(u.id);
+	takeMoku(state, target, pid, step, ctx);
+	rest();
+}
+
 export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ctx, step: string): void {
 	const pid = w.owner;
 	const who = waaLabel(state, w);
@@ -607,6 +662,9 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 		ctx.reports = [];
 		musterFleets(state, ctx, order, waaPlan, i);
 		for (const pid of order) {
+			// a player's landings on the same enemy-held shore in this step are one battle, fought
+			// once their other waʻa have acted
+			const landings = new Map<RegionId, { w: Waa; action: Extract<WaaAction, { type: "beach" | "land" }> }[]>();
 			for (const waaId of Object.keys(orders[pid]?.waa ?? {})) {
 				const group = waaPlan.get(waaId)?.[i];
 				if (!group || ctx.captured.has(waaId)) continue;
@@ -631,9 +689,17 @@ function runKauwela(state: GameState, orders: Record<PlayerId, KauwelaOrders>, o
 						}
 						ctx.actionsUsed.set(w.id, used + 1);
 					}
+					if (!strict && !ctx.noCombat && (action.type === "beach" || action.type === "land") && w.position.state === "sea" && hasBeach(action.moku, w.position.sea) && enemyUnitsIn(state, action.moku, pid).length) {
+						landings.set(action.moku, [...(landings.get(action.moku) ?? []), { w, action }]);
+						continue;
+					}
 					doWaaAction(state, w, action, ctx, step);
 				}
 				if (!strict) backAshore(state, state.waa[waaId]);
+				mark(step, pid);
+			}
+			for (const [target, together] of landings) {
+				landTogether(state, pid, target, together, ctx, step);
 				mark(step, pid);
 			}
 		}

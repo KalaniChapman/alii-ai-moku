@@ -219,3 +219,48 @@ it("a battle report says where the attack came from", () => {
 	const fights = after.replay!.frames.flatMap((f) => f.fights ?? []);
 	expect(fights.map((f) => [f.where, f.from, !!f.invasion]).sort()).toEqual([["hana", "kaupo", false], ["lahaina", "m4", true]]);
 });
+
+describe("waʻa landing on the same shore in the same step", () => {
+	const setup = () => {
+		const s = blank();
+		const a = afloat(s, 0, "m4", 5, "pololu");
+		const b = afloat(s, 0, "m4", 5, "pololu");
+		const c = afloat(s, 0, "m3", 4, "pololu");
+		ashore(s, 1, "honuaula", 9);
+		return { s, a, b, c };
+	};
+	it("fight as one force, in one battle, against one free attack", () => {
+		const { s, a, b, c } = setup();
+		const spare = afloat(s, 0, "m4", 0);
+		const t = play(s, { 0: { waa: { [a.id]: [{ type: "beach", moku: "honuaula" }], [b.id]: [{ type: "beach", moku: "honuaula" }], [c.id]: [{ type: "land", moku: "honuaula", units: unitsOnWaa(s, c.id).map((u) => u.id) }], [spare.id]: [{ type: "beach", moku: "honuaula" }] }, land: [] } });
+		const fights = t.replay!.frames.flatMap((f) => f.fights ?? []);
+		expect(fights).toHaveLength(1);
+		expect(fights[0].attackers).toHaveLength(14);
+		expect(fights[0].from).toBe("m4"); // where most came from
+		expect(t.log.some((l) => / land together at Honuaʻula/.test(l.text))).toBe(true);
+		if (t.owner.honuaula === 0) {
+			expect([t.waa[a.id].position.state, t.waa[b.id].position.state, t.waa[c.id].position.state, t.waa[spare.id].position.state]).toEqual(["beached", "beached", "sea", "beached"]);
+		}
+	});
+	it("but separately in different steps, or for different shores", () => {
+		const { s, a, b } = setup();
+		ashore(s, 1, "kahoolawe", 1);
+		const t = play(s, { 0: { waa: { [a.id]: [{ type: "beach", moku: "honuaula" }], [b.id]: [{ type: "beach", moku: "kahoolawe" }] }, land: [] } });
+		expect(t.replay!.frames.flatMap((f) => f.fights ?? [])).toHaveLength(2);
+	});
+	it("win more often together than one after another", () => {
+		let joint = 0;
+		let apart = 0;
+		for (let seed = 1; seed <= 40; seed++) {
+			const one = setup();
+			one.s.rng = { state: seed };
+			const both = { [one.a.id]: [{ type: "beach" as const, moku: "honuaula" }], [one.b.id]: [{ type: "beach" as const, moku: "honuaula" }] };
+			if (play(one.s, { 0: { waa: both, land: [] } }).owner.honuaula === 0) joint++;
+			const two = setup();
+			two.s.rng = { state: seed };
+			const later = { [two.a.id]: [{ type: "beach" as const, moku: "honuaula" }], [two.b.id]: [{ type: "move" as const, to: "m3" }, { type: "move" as const, to: "m4" }, { type: "beach" as const, moku: "honuaula" }] };
+			if (play(two.s, { 0: { waa: later, land: [] } }).owner.honuaula === 0) apart++;
+		}
+		expect(joint).toBeGreaterThan(apart);
+	});
+});
