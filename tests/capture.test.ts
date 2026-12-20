@@ -208,3 +208,14 @@ describe("waʻa with no units aboard, sailed by makaʻāinana", () => {
 		expect(new Set(names).size).toBe(names.length);
 	});
 });
+
+it("a battle report says where the attack came from", () => {
+	const s = blank();
+	const march = ashore(s, 0, "kaupo", 8);
+	ashore(s, 1, "hana", 2);
+	ashore(s, 1, "lahaina", 2);
+	const w = afloat(s, 0, "m4", 8);
+	const after = play(s, { 0: { waa: { [w.id]: [{ type: "beach", moku: "lahaina" }] }, land: [{ units: march.map((u) => u.id), path: ["hana"] }] } });
+	const fights = after.replay!.frames.flatMap((f) => f.fights ?? []);
+	expect(fights.map((f) => [f.where, f.from, !!f.invasion]).sort()).toEqual([["hana", "kaupo", false], ["lahaina", "m4", true]]);
+});

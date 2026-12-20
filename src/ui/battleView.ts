@@ -6,7 +6,7 @@
 // hit points, round by round, then what the armies did about it.
 // Pure view: it only reads the BattleReport the engine recorded; it changes nothing.
 
-import { region } from "../engine/board";
+import { MOKU, region } from "../engine/board";
 import { UNIT_STATS } from "../engine/rules";
 import type { BattlePhase, BattleReport, DieRoll, DuelReport, DuelRoll, Player, UnitId } from "../engine/types";
 
@@ -141,12 +141,15 @@ export class BattleBox {
 		const r = this.r;
 		const where = region(r.where).name;
 		const title = r.kind === "naval" ? `Battle at sea in ${where}` : `Battle for ${where}`;
+		// where they came from: the moku, or for a landing the sea zone if there's more than one it could be
+		const from = r.from === undefined ? "" : region(r.from).name;
+		const landing = new Set(MOKU.find((m) => m.id === r.where)?.beaches.map((b) => b.sea)).size > 1 && from ? from : "the sea";
 		const how =
 			r.kind === "naval"
 				? `${esc(this.name(r.attacker))}'s waʻa engage ${esc(this.name(r.defender))}'s`
 				: r.invasion
-					? `${esc(this.name(r.attacker))} lands from the sea against ${esc(this.name(r.defender))}`
-					: `${esc(this.name(r.attacker))} attacks ${esc(this.name(r.defender))}`;
+					? `${esc(this.name(r.attacker))} lands from ${esc(landing)} against ${esc(this.name(r.defender))}`
+					: `${esc(this.name(r.attacker))} attacks ${esc(this.name(r.defender))}${from ? ` from ${esc(from)}` : ""}`;
 		const sideHtml = (pid: number, units: BattleReport["attackers"], role: string, tag: "a" | "d") => `
 			<div class="bt-side" style="--c:${this.colour(pid)}">
 				<div class="bt-side-head"><b>${esc(this.name(pid))}</b> <span class="bt-role">${role}</span> <span class="bt-count" data-count="${tag}">${units.length}</span></div>

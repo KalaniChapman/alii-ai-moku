@@ -234,6 +234,7 @@ export interface BattleReport {
 	attacker: PlayerId;
 	defender: PlayerId;
 	invasion?: boolean; // a landing from the sea
+	from?: RegionId; // where the attackers came from: a moku, or for a landing a sea zone (not in older replays)
 	attackers: { id: UnitId; type: UnitType }[];
 	defenders: { id: UnitId; type: UnitType }[];
 	phases: BattlePhase[];

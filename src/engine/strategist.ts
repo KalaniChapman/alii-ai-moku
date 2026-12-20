@@ -10,7 +10,7 @@
 // It has to be quick: online, all the computers' turns run on the server within one request.
 
 import { hasBeach, landNeighbours, MOKU, moku, region, seaNeighbours, type RegionId } from "./board";
-import { botHiring, threat } from "./bot";
+import { botHiring, threat, towardsHome } from "./bot";
 import { DEFAULT_STANDING } from "./battles";
 import { aliiMoveCount, BASE_WAA_RANGE, emptyOrders, previewOrders, WAA_ACTION_LIMIT, WAA_ACTIONS_PER_MOVE } from "./kauwela";
 import { canHire, costOf, emptyHiring, grantFor, placementPool, previewConsolidation, promotionFor, validateHiring } from "./makahiki";
@@ -559,7 +559,11 @@ export function strategistConsolidation(state: GameState, pid: PlayerId, t: Temp
 		const zone = w.position.sea;
 		const shores = MOKU.filter((m) => hasBeach(m.id, zone) && !v.enemies(m.id).length && !taken.has(m.id) && (owned.has(m.id) || crew.length)).map((m) => ({ m: m.id, score: (owned.has(m.id) ? 0 : v.worth(m.id)) + 8 * v.keeps(m.id, punch(countsOf([...(free.get(m.id) ?? []), ...crew]))) }));
 		const to = shores.sort((a, b) => b.score - a.score)[0];
-		if (!to) continue;
+		if (!to) {
+			const nearer = towardsHome(state, pid, zone);
+			if (nearer) orders.waa[w.id] = [{ type: "move", to: nearer }];
+			continue;
+		}
 		orders.waa[w.id] = [{ type: "beach", moku: to.m }];
 		if (!owned.has(to.m)) taken.add(to.m);
 	}

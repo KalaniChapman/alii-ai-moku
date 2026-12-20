@@ -70,15 +70,33 @@ describe("Consolidation (the end of the Kauwela)", () => {
 		expect(w.ok && pendingConsolidationPlayers(w.value)).toEqual([0, 1]);
 	});
 
-	it("gives each waʻa one action that isn't sailing", () => {
+	it("gives each waʻa one action, or one sea zone to sail, but not both", () => {
 		const s = makahikiGame();
 		const w = addWaa(s, "waa", 0, { state: "beached", moku: "waialua", sea: "o3" });
 		const ok: KauwelaOrders = { waa: { [w.id]: [{ type: "launch" }] }, land: [] };
 		expect(previewConsolidation(s, 0, ok).errors).toEqual([]);
 		const two: KauwelaOrders = { waa: { [w.id]: [{ type: "launch" }, { type: "beach", moku: "waialua" }] }, land: [] };
 		expect(previewConsolidation(s, 0, two).errors.join()).toContain("only one action");
-		const sail: KauwelaOrders = { waa: { [w.id]: [{ type: "move", to: "o1" }] }, land: [] };
-		expect(previewConsolidation(s, 0, sail).errors.join()).toContain("no sailing");
+		// one on a beach has to launch, which is its one action
+		const errors = (id: string, ...actions: KauwelaOrders["waa"][string]) => previewConsolidation(s, 0, { waa: { [id]: actions }, land: [] }).errors.join();
+		expect(errors(w.id, { type: "launch" }, { type: "move", to: "o1" })).toContain("only one action");
+		expect(errors(w.id, { type: "move", to: "o1" })).toContain("must launch");
+		const out = addWaa(s, "waa", 0, { state: "sea", sea: "o3" });
+		expect(errors(out.id, { type: "move", to: "o2" })).toBe("");
+		expect(errors(out.id, { type: "move", to: "o2" }, { type: "move", to: "kaiwi-channel" })).toContain("only one action");
+		expect(errors(out.id, { type: "move", to: "o2" }, { type: "beach", moku: "ewa" })).toContain("only one action");
+	});
+
+	it("lets waʻa sail past enemies in consolidation, with no fighting and no captures", () => {
+		const s = makahikiGame();
+		const w = addWaa(s, "waa", 0, { state: "sea", sea: "o3" });
+		for (let i = 0; i < 6; i++) addUnit(s, "koa", 0, { at: "waa", waa: w.id });
+		const empty = addWaa(s, "waa", 1, { state: "sea", sea: "o2" });
+		addUnit(s, "pololu", 1, { at: "moku", moku: "kona-oahu" }); // so they stay in the game
+		const t = submitAll2(s, { 0: { waa: { [w.id]: [{ type: "move", to: "o2" }] }, land: [] } });
+		expect(t.waa[w.id].position).toEqual({ state: "sea", sea: "o2" });
+		expect(t.waa[empty.id].owner).toBe(1);
+		expect(t.replay!.frames.flatMap((f) => f.fights ?? [])).toEqual([]);
 	});
 
 	it("lets a waʻa at sea put units ashore in an empty moku, taking it, but not in an occupied one", () => {

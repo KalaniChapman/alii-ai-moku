@@ -4,7 +4,7 @@
 // up to its borders; in the Makahiki it hires, and places new units where it is most exposed.
 // It sees only what any player can see on the board.
 
-import { MOKU, hasBeach, landNeighbours, moku, PRINCIPAL_MOKU, type RegionId } from "./board";
+import { MOKU, hasBeach, landNeighbours, moku, PRINCIPAL_MOKU, seaNeighbours, type RegionId } from "./board";
 import { canHire, costOf, emptyHiring, grantFor, placementPool, previewConsolidation, promotionFor, randomHiringOrder, validateHiring } from "./makahiki";
 import { emptyOrders } from "./kauwela";
 import { nextFloat, shuffle, type Rng } from "./rng";
@@ -58,6 +58,12 @@ export function botKauwela(state: GameState, pid: PlayerId): KauwelaOrders {
 	return { ...emptyOrders(), ...(standing ? { standing: structuredClone(standing) } : {}) };
 }
 
+// With nowhere of the player's own to land from a sea zone: a neighbouring zone that has one
+export function towardsHome(state: GameState, pid: PlayerId, at: RegionId): RegionId | null {
+	const home = (z: RegionId) => MOKU.some((m) => state.owner[m.id] === pid && hasBeach(m.id, z) && unitsInMoku(state, m.id).every((u) => u.owner === pid));
+	return seaNeighbours(at).find(home) ?? null;
+}
+
 export function botConsolidation(state: GameState, pid: PlayerId): KauwelaOrders {
 	const orders = emptyOrders();
 	const owned = new Set(mokuOwnedBy(state, pid));
@@ -95,7 +101,9 @@ export function botConsolidation(state: GameState, pid: PlayerId): KauwelaOrders
 		if (w.owner !== pid || w.position.state !== "sea" || !unitsOnWaa(state, w.id).length) continue;
 		const at = w.position.sea;
 		const shore = MOKU.find((m) => owned.has(m.id) && hasBeach(m.id, at) && unitsInMoku(state, m.id).every((u) => u.owner === pid));
+		const nearer = shore ? null : towardsHome(state, pid, at);
 		if (shore) orders.waa[w.id] = [{ type: "beach", moku: shore.id }];
+		else if (nearer) orders.waa[w.id] = [{ type: "move", to: nearer }];
 	}
 	return previewConsolidation(state, pid, orders).errors.length ? emptyOrders() : orders;
 }

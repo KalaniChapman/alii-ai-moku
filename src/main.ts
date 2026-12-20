@@ -1084,7 +1084,8 @@ function waaActionsLeft(waaId: WaaId): number {
 	const after = navalPreview();
 	const w = after.waa[waaId];
 	if (!w) return 0;
-	const limit = inKauwela() ? waaActionLimit(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? [])) : 1;
+	// in consolidation, sailing a sea zone takes the place of the one action
+	const limit = inKauwela() ? waaActionLimit(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? [])) : 1 - waaMovesPlanned(waaId);
 	return limit - waaActionsPlanned(waaId);
 }
 
@@ -1095,7 +1096,7 @@ function waaDestinations(waaId: WaaId): { seas: RegionId[]; shores: RegionId[] }
 	if (!w || w.owner !== planner) return { seas: [], shores: [] };
 	const at = w.position.sea;
 	const canAct = waaActionsLeft(waaId) > 0;
-	const canSail = inKauwela() && waaMovesPlanned(waaId) < waaRange(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? []));
+	const canSail = inConsolidation() ? canAct && w.position.state === "sea" : waaMovesPlanned(waaId) < waaRange(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? []));
 	if (w.position.state === "beached") return { seas: canAct ? [at, ...(canSail ? seaNeighbours(at) : [])] : [], shores: [] };
 	return { seas: canSail ? [...seaNeighbours(at)] : [], shores: canAct ? MOKU.filter((m) => hasBeach(m.id, at)).map((m) => m.id) : [] };
 }
@@ -1225,7 +1226,7 @@ function waaBody(waaId: WaaId): string {
 	const limit = acts + waaActionsLeft(waaId);
 	const moves = waaMovesPlanned(waaId);
 	const range = inKauwela() ? waaRange(after, w, new Set(preview({ waa: draft().waa, land: [] }).fleet ?? [])) : 0;
-	const budget = `<p class="stat">${inKauwela() ? `${acts} of ${limit} actions used · sailed ${moves} of ${range}` : `${acts} of 1 action used · no sailing in consolidation`}</p>`;
+	const budget = `<p class="stat">${inKauwela() ? `${acts} of ${limit} actions used · sailed ${moves} of ${range}` : `${acts + waaMovesPlanned(waaId)} of 1 used · one action, or sailing one sea zone`}</p>`;
 	let html = voyage;
 	if (w.position.state === "beached") {
 		const at = w.position.moku;
@@ -3271,7 +3272,7 @@ function planningPanel(): string {
 	if (inSetup()) return html + setupPanel(pend) + `</div>`;
 	if (inHiring()) return html + hiringPanel(pend) + `</div>`;
 	if (inConsolidation()) {
-		html += `<p class="hint">Consolidation, the end of the Kauwela: move units one moku into your own moku or an empty one (taking it), and give each waʻa one action (no sailing), to shore up your position before the Makahiki counts mana and income. Moku held by other players' units are off limits; players move in turn order, so an empty moku goes to whoever is first.</p>`;
+		html += `<p class="hint">Consolidation, the end of the Kauwela: move units one moku into your own moku or an empty one (taking it), and either give each waʻa one action or sail it one sea zone, to shore up your position before the Makahiki counts mana and income. Moku held by other players' units are off limits; players move in turn order, so an empty moku goes to whoever is first.</p>`;
 	}
 	if (game.replay) html += `<button class="link" data-act="pb-watch">Watch the last ${replayName()} again</button>`;
 	html += duelReviewPanel();

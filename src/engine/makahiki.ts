@@ -31,8 +31,9 @@ function runConsolidation(state: GameState, orders: Record<PlayerId, KauwelaOrde
 			for (const [waaId, actions] of Object.entries(orders[pid]?.waa ?? {})) {
 				const w = state.waa[waaId];
 				const name = w?.name ?? waaId;
-				if (w && waaSteps(w.position, actions).actionCount > 1) ctx.errors.push(`Waʻa ${name}: only one action in Makahiki`);
-				if (actions.some((a) => a.type === "move")) ctx.errors.push(`Waʻa ${name}: no sailing in Makahiki`);
+				// one action, or one sea zone, but not both
+				const sailed = actions.filter((a) => a.type === "move").length;
+				if (w && waaSteps(w.position, actions).actionCount + sailed > 1) ctx.errors.push(`Waʻa ${name}: only one action in consolidation, or sailing one sea zone`);
 			}
 		}
 	}

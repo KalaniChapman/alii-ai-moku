@@ -235,7 +235,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 			const prizes = followers(state, w, ctx);
 			for (const x of [w, ...prizes]) x.position = { state: "sea", sea: action.to };
 			log(state, `${who} sails into ${to.name}${withPrizes(prizes)}`, step);
-			if (!ctx.strict) navalContact(state, w, step, ctx.battles, ctx.reports, gateFor(state, ctx));
+			if (!ctx.strict && !ctx.noCombat) navalContact(state, w, step, ctx.battles, ctx.reports, gateFor(state, ctx));
 			return;
 		}
 		case "beach": {

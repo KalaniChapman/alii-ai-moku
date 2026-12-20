@@ -329,7 +329,7 @@ def consolidate(s):
 	"what is and isn't allowed in consolidation"
 	s.setup(units={"wailuku": [0, "alii koa pololu pololu"], "lahaina": [0, "pololu"], "honuaula": [1, "pololu"], "kaupo": [0, "koa pololu"]}, owner={"hana": 1, "hamakua-maui": 0, "koolau-maui": None}, waa=[[0, None, "m4", "pololu pololu"]], phase={"name": "over", "winner": None})
 	v = (1005, 385, 290); s.look(*v)
-	s.g.evaluate(ARROWS, [[ar("march", [1130, 478], [1084, 440], 0, bend=-0.2, n="1"), ar("march", [1210, 515], [1244, 498], 0, bend=-0.3, n="2"), ar("no", [1120, 478], [1136, 516], 0, bend=-0.25), ar("board", [1058, 526], [1080, 552], 0, bend=-0.35, n="3"), ar("no", [1040, 500], [1014, 448], 0, bend=0.2)], v[2]])
+	s.g.evaluate(ARROWS, [[ar("march", [1130, 478], [1084, 440], 0, bend=-0.2, n="1"), ar("march", [1210, 515], [1244, 498], 0, bend=-0.3, n="2"), ar("no", [1120, 478], [1136, 516], 0, bend=-0.25), ar("board", [1058, 526], [1080, 552], 0, bend=-0.35, n="3"), ar("sail", [1046, 486], [1049, 391], 0, bend=0.2, n="4")], v[2]])
 	r = s.g.locator("#board").bounding_box()
 	s.save("consolidate", clip=(r["x"], r["y"], r["width"], 700), settle=100)
 

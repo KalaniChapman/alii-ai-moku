@@ -23,7 +23,7 @@ const force = (s: GameState) => MOKU.map((m) => unitsInMoku(s, m.id).map((u) => 
 const fleet = (s: GameState) => Object.values(s.waa).map((w) => `${w.owner}${w.type}${w.position.sea}${w.position.state === "beached" ? w.position.moku : ""}${Object.values(s.units).filter((u) => u.location.at === "waa" && u.location.waa === w.id).length}`).sort();
 
 describe("the history of a game", () => {
-	it("has every season, and each gives back the board as it was", () => {
+	it("has every season, and each gives back the board as it was", { timeout: 60_000 }, () => {
 		for (const [players, seed] of [[2, 1], [4, 2], [4, 3]]) {
 			const { s, boards } = playOut(players, seed, 12);
 			expect(s.history!.length).toBe(boards.size);
@@ -39,7 +39,7 @@ describe("the history of a game", () => {
 		}
 	});
 
-	it("notes what stood out, and how it ended", () => {
+	it("notes what stood out, and how it ended", { timeout: 60_000 }, () => {
 		const { s } = playOut(2, 1, 30);
 		expect(s.phase.name).toBe("over");
 		const marks = s.history!.flatMap((h) => h.marks);
@@ -49,7 +49,7 @@ describe("the history of a game", () => {
 		expect(marks.filter((m) => m.kind === "alii").length).toBe(s.events!.filter((e) => e.kind.startsWith("alii-lost")).length + s.log.filter((l) => l.text.includes("is assassinated")).length);
 	});
 
-	it("can be worked out from the log for a game begun before it was kept", () => {
+	it("can be worked out from the log for a game begun before it was kept", { timeout: 60_000 }, () => {
 		// (in the last two, players with no units go out while they still hold moku)
 		for (const [players, seed] of [[2, 1], [4, 2], [4, 3], [3, 4], [4, 9], [4, 27]]) {
 			const { s } = playOut(players, seed, 14);

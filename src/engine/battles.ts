@@ -179,6 +179,7 @@ export function attackMoku(
 			attacker: pid,
 			defender: def,
 			...(invasion ? { invasion: true } : {}),
+			from: from.kind === "waa" ? from.sea : from.moku,
 			attackers: before.attackers,
 			defenders: before.defenders,
 			...(d.duel ? { duel: d.duel } : {}),

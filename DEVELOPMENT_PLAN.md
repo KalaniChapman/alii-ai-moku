@@ -1,6 +1,6 @@
 # Ali'i Ai Moku — Online Edition: Development Plan
 
-Last updated: 21 December 2026 (rev. 40)
+Last updated: 21 December 2026 (rev. 41)
 
 ## Goal
 
@@ -18,7 +18,7 @@ open a link, submit their orders, and can watch the board at any time.
 | Randomness | Seeded RNG stored in the game state | Results are reproducible, the server is authoritative, and disputed results can be replayed. |
 | Rules source | 4.2 rules document, plus your adjustments as you make them | |
 | Moku control | A moku stays with the last player to occupy it, even when left empty, until an enemy enters | Confirmed 8 Dec. Allows all-in attacks that leave home undefended. |
-| Final movement / consolidation | Moved to Makahiki: after Kauwela, every player may move units one moku into their own or an empty moku (taking it), and give each waʻa one action that isn't sailing. Submitted together; waʻa actions then land moves, in priority order; no fighting. Plays back like Kauwela. | Revised 9 Dec. Happens before incomes are counted. Scuttling waʻa is a Kauwela planning order (below). |
+| Final movement / consolidation | Moved to Makahiki: after Kauwela, every player may move units one moku into their own or an empty moku (taking it), and give each waʻa one action or sail it one sea zone (not both). Submitted together; waʻa actions then land moves, in priority order; no fighting. Plays back like Kauwela. | Revised 9 Dec; sailing added 21 Dec, since land moves take longer than that in the real world. Waʻa that meet at sea then pass by, with no captures. Happens before incomes are counted. Scuttling waʻa is a Kauwela planning order (below). |
 | Consolidation targets | Your own moku, unclaimed moku, or an enemy's moku with no units in it, as the board stood when orders were given. A moku that still had defenders can't be ordered into, even if they leave in the same consolidation. | Decided 10 Dec: fog of war; simultaneous orders kept for email play. |
 | Step order | Each step: one action for every waʻa, then one moku for every land move (players in priority order within each) | Revised 9 Dec. Naval keeps a slight initiative, but land attacks happen in step 1, so later landings may find things changed ashore. |
 | Attacks | Each unit may start one attack per Kauwela; with its aliʻi's force or fleet, the aliʻi's number (2 at mana 5, 3 at mana 10). Marching into an enemy-held moku, landing in one, and engaging enemy waʻa at sea all count. Defending never counts (the free attack on a landing included). Counted per unit: units that attacked with the aliʻi and then leave it have none left. Units out of attacks can still move; a fleet out of attacks won't start a battle at sea. | Decided 12 Dec. |
