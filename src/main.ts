@@ -220,6 +220,8 @@ function forgetDrafts(turn: string): void {
 let online: GameView | null = null;
 let onlineKey: string | null = null; // watching with a view-only link
 let onlineDialog: null | "games" | "opening" = null;
+// Moving the game on this computer online: who plays each seat there
+let moving: { title: string; kinds: ("me" | "invite" | "computer")[]; emails: string[]; standIn: "careful" | "bold"; error: string } | null = null;
 let gameRows: GameRow[] | null = null;
 let joining: JoinInfo | null = null;
 let onlineBusy = false; // waiting for the server
@@ -1535,8 +1537,85 @@ function showAddress(query: string): void {
 
 type Replay = NonNullable<GameState["replay"]>;
 
+// ---------- moving a game online ----------
+
+function openMoving(): void {
+	const bots = new Set(game.options?.computers ?? []);
+	moving = { title: "", kinds: game.players.map((p) => (bots.has(p.id) ? "computer" : "me")), emails: game.players.map(() => ""), standIn: "careful", error: "" };
+}
+
+function readMoving(): void {
+	if (!moving) return;
+	const root = document.getElementById("modal")!;
+	moving.title = root.querySelector<HTMLInputElement>("#mv-title")?.value ?? moving.title;
+	root.querySelectorAll<HTMLSelectElement>(".mv-kind").forEach((el) => (moving!.kinds[Number(el.dataset.i)] = el.value as "me" | "invite" | "computer"));
+	root.querySelectorAll<HTMLInputElement>(".mv-email").forEach((el) => (moving!.emails[Number(el.dataset.i)] = el.value));
+	moving.standIn = (root.querySelector<HTMLSelectElement>("#mv-standin")?.value as "careful" | "bold") ?? moving.standIn;
+}
+
+function movingDialog(): string {
+	const m = moving!;
+	const signedIn = !!cloud?.email();
+	const rows = game.players.map((p, i) => {
+		const kind = select("mv-kind", `class="mv-kind" data-i="${i}" aria-label="Who plays ${esc(p.name)}"`, [["me", "Me"], ["invite", "Someone I invite"], ["computer", "The computer"]], m.kinds[i]);
+		const email = m.kinds[i] === "invite" ? `<input class="mv-email" data-i="${i}" type="email" placeholder="Their email (or send the link yourself)" value="${esc(m.emails[i])}" />` : "";
+		return `<div class="mv-row"><span class="swatch" style="background:${p.colour}"></span><b>${esc(p.name)}</b>${kind}${email}</div>`;
+	}).join("");
+	const body = signedIn
+		? `<label>Name of the game <input id="mv-title" maxlength="60" placeholder="Aliʻi Ai Moku" value="${esc(m.title)}" /></label>
+			<h3>Who plays each seat online</h3>${rows}
+			<label>When the computer stands in for someone, it plays ${select("", `id="mv-standin"`, [["careful", "carefully: holds and defends"], ["bold", "to win: attacks"]], m.standIn)}</label>
+			<p class="hint">The game goes on from exactly where it is, with any orders already given. The computer plays an invited seat until its player arrives. Once it's online, the copy kept in this browser is removed; use “save to file” first if you'd like a copy. Afterwards, the game's panel has a view-only link for spectators.</p>`
+		: `<p>Sign in first, so the game can be kept online under your name.</p>`;
+	return `<div class="dialog moving" role="dialog" aria-modal="true"><h2>Put this game online</h2>${m.error ? `<div class="errors"><p>${esc(m.error)}</p></div>` : ""}${body}
+		<div class="dialog-buttons"><button data-act="mv-close">Cancel</button>${signedIn ? `<button class="primary" data-act="mv-go" ${onlineBusy ? "disabled" : ""}>${onlineBusy ? "Moving it…" : "Put it online"}</button>` : `<button class="primary" data-act="si-open">Sign in</button>`}</div></div>`;
+}
+
+async function moveOnline(): Promise<void> {
+	readMoving();
+	const m = moving!;
+	if (!m.kinds.includes("me")) {
+		m.error = "Take at least one seat yourself.";
+		return draw();
+	}
+	if (saveTimer !== null) {
+		clearTimeout(saveTimer);
+		writeAutosave();
+	}
+	const local = saveData();
+	onlineBusy = true;
+	m.error = "";
+	draw();
+	const { replay: _, ...state } = local.game;
+	const r = await ask<GameView>({
+		action: "import", title: m.title, standIn: m.standIn, state,
+		seats: m.kinds.map((kind, i) => ({ kind, email: kind === "invite" ? m.emails[i].trim() : "" })),
+	});
+	onlineBusy = false;
+	if (failed(r)) {
+		m.error = r.error;
+		return draw();
+	}
+	// orders being worked on for my seats come too
+	const mine = new Set(m.kinds.flatMap((k, i) => (k === "me" ? [i] : [])));
+	const only = <T,>(x: Record<number, T> | undefined) => Object.fromEntries(Object.entries(x ?? {}).filter(([p]) => mine.has(Number(p))));
+	const d = local.drafts ?? {};
+	try {
+		localStorage.setItem(draftsKey(r.id), JSON.stringify({ turn: r.turn, seen: r.replays, drafts: { kauwela: only(d.kauwela), consolidation: only(d.consolidation), hiring: only(d.hiring), ranking: only(d.ranking), setup: only(d.setup) } } satisfies OnlineMemory));
+		localStorage.removeItem(SAVE_KEY);
+	} catch {
+		// storage blocked: the orders being worked on are lost, the game isn't
+	}
+	realGame = false;
+	moving = null;
+	await showOnline(r, null, true);
+	notice = "This game is online now. Further down this panel are the view-only link for spectators and the invitation links.";
+	draw();
+}
+
 // Show one of the online dialogs, or nothing
 function onlineModal(): string {
+	if (moving && !signInOpen) return movingDialog();
 	if (onlineDialog === "games") return gamesDialog({ games: cloud?.email() ? gameRows : [], local: localRows(), error: onlineError, busy: onlineBusy, confirm: onlineConfirm, signedIn: cloud ? !!cloud.email() : null, showFinished });
 	if (joining) return joinDialog(joining, onlineBusy);
 	if (onlineDialog === "opening") {
@@ -2203,6 +2282,18 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "si-open":
 			signInOpen = true;
 			break;
+		case "mv-open":
+			openMoving();
+			break;
+		case "mv-kind":
+			readMoving();
+			break;
+		case "mv-close":
+			moving = null;
+			break;
+		case "mv-go":
+			void moveOnline();
+			return;
 		case "si-close":
 			signInOpen = false;
 			break;
@@ -3381,7 +3472,7 @@ function sidebar(): string {
 	if (out.length) html += `<p class="stat">Out of the game: ${out.map((p) => esc(p.name)).join(", ")}</p>`;
 	if (selectedMoku && mode.kind === "idle" && !playback && handover === null && !(canPlan() && region(selectedMoku).kind === "moku")) html += mokuInfo(selectedMoku);
 	if (online && online.status !== "lobby") html += onlinePanel(online, { watching: onlineKey !== null, site: SITE, error: onlineError, info: onlineInfo, busy: onlineBusy, confirm: onlineConfirm, hasLocal: storedSave() !== null, showBots });
-	html += `<p class="seed"><button class="link" data-act="menu">main menu</button> · <button class="link" data-act="rules">rules</button>${realGame ? ` · <button class="link" data-act="save-file">save to file</button>` : ""}</p>`;
+	html += `<p class="seed"><button class="link" data-act="menu">main menu</button> · <button class="link" data-act="rules">rules</button>${realGame ? ` · <button class="link" data-act="save-file">save to file</button>` : ""}${realGame && !online && cloud && game.phase.name !== "over" ? ` · <button class="link" data-act="mv-open">put this game online</button>` : ""}</p>`;
 	if (realGame) html += `<p class="hint">Saved automatically in this browser after every change.</p>`;
 	if (!online) html += `<p class="seed">seed ${seed}</p>`;
 	if (isAdminUser && recordProblem) html += `<div class="errors"><p>${esc(recordProblem)}</p></div>`;
@@ -4148,6 +4239,10 @@ document.getElementById("modal")!.addEventListener("change", (e) => {
 });
 document.addEventListener("keydown", (e) => {
 	if (e.key === "Escape") {
+		if (moving) {
+			moving = null;
+			return draw();
+		}
 		if (menuOpen) {
 			// close the dialog over the menu, or the menu itself if there's a game to go back to
 			if (newGameOpen || infoDialog || signInOpen || onlineDialog || joining) {

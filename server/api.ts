@@ -107,6 +107,8 @@ export async function handle(d: Deps, body: Record<string, unknown>, authorizati
 			return { games: await d.rpc("online_mine", { p_user: me.id }) };
 		case "create":
 			return create(d, me.id, body);
+		case "import":
+			return importGame(d, me.id, body);
 		case "peek":
 			return peek(d, me.id, body);
 		case "join":
@@ -349,6 +351,58 @@ async function join(d: Deps, me: string, b: Record<string, unknown>) {
 }
 
 // Deal and start. Seats no one has taken are played by the computer until someone does.
+// A game begun on one computer, moved online part-way through. Its players keep their names
+// and colours; each seat is the host's, someone invited (the computer plays it until they
+// arrive), or the computer's.
+async function importGame(d: Deps, me: string, b: Record<string, unknown>) {
+	let state: GameState;
+	try {
+		state = upgradeState(structuredClone(b.state) as GameState);
+		if (!Array.isArray(state.players) || !state.units || !state.waa || !state.owner || !state.phase) throw new Error("not a game");
+		pendingPlayers(state);
+		viewFor(state, [0]);
+	} catch {
+		return stop("That game couldn't be read.");
+	}
+	if (state.phase.name === "over") stop("That game is over.");
+	const raw = Array.isArray(b.seats) ? b.seats : [];
+	if (state.players.length < 2 || state.players.length > 7 || raw.length !== state.players.length) stop("Every player needs a seat.");
+	const seats = state.players.map((p, i) => {
+		const s = (raw[i] ?? {}) as Record<string, unknown>;
+		const kind = s.kind === "me" || s.kind === "computer" ? s.kind : "invite";
+		const email = kind === "invite" ? line(s.email, 200).toLowerCase() : "";
+		if (email && !EMAIL.test(email)) stop(`${email} doesn't look like an email address.`);
+		const name = line(p.name, 20) || stop("Every player needs a name.");
+		const colour = typeof p.colour === "string" && /^#[0-9a-f]{6}$/i.test(p.colour) ? p.colour : PLAYER_COLOURS[i];
+		return { name, colour, kind, email: email || null };
+	});
+	if (new Set(seats.map((s) => s.name.toLowerCase())).size < seats.length) stop("Two players have the same name.");
+	if (!seats.some((s) => s.kind === "me")) stop("Take at least one seat yourself.");
+	const emailed = seats.filter((s) => s.email).length;
+	if (emailed) await mayInvite(d, me, emailed);
+	// online, everyone sees only their own side, and the computer seats are the server's to play
+	state.options = { deal: state.options?.deal ?? "random", placement: state.options?.placement ?? "players", hotseatPrivacy: false };
+	state.replay = undefined;
+	const days = (x: unknown) => (Number.isInteger(x) && (x as number) >= 1 && (x as number) <= 60 ? (x as number) : null);
+	const id = await d.rpc<string>("online_create", {
+		p_host: me,
+		p_title: line(b.title, 60) || "Aliʻi Ai Moku",
+		p_settings: { deal: state.options?.deal === "ranked" ? "ranked" : "random", placement: state.options?.placement === "random" ? "random" : "players", standIn: b.standIn === "bold" ? "bold" : "careful" },
+		p_remind: days(b.remindDays),
+		p_takeover: days(b.takeoverDays),
+		p_seats: seats,
+	});
+	let g = await load(d, id);
+	for (const s of g.seats) if (!s.user_id && !s.bot) await d.rpc("online_seat", { p_id: id, p_seat: s.seat, p_bot: true }); // until they arrive
+	g = await load(d, id);
+	if (!(await save(d, g, state, me))) stop("The game is busy. Please try again.");
+	g = await load(d, id);
+	const invited = g.seats.filter((s) => s.email && !s.user_id);
+	for (const s of invited) await d.rpc("online_seat", { p_id: id, p_seat: s.seat, p_email: s.email });
+	await d.send(invited.map((s) => invitation(d, g, s, s.email!)));
+	return describe(await load(d, id), me);
+}
+
 async function begin(d: Deps, id: string, actor: string): Promise<void> {
 	let g = await load(d, id);
 	for (const s of g.seats) if (!s.user_id && !s.bot) await d.rpc("online_seat", { p_id: id, p_seat: s.seat, p_bot: true });

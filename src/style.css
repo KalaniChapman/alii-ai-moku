@@ -381,3 +381,8 @@ svg.pointing .route:not(.hot), svg.pointing .route-shadow:not(.hot) { opacity: 0
 .rc-list { padding-left: 0; list-style: none; font-size: 13px; }
 .rc-list li { margin: 5px 0; }
 .rc-key { color: #ffd54a; }
+.dialog.moving { width: min(640px, calc(100vw - 32px)); }
+.dialog.moving label { display: block; margin: 8px 0; }
+.dialog.moving #mv-title { width: 100%; box-sizing: border-box; margin-top: 4px; }
+.mv-row { display: grid; grid-template-columns: 14px 9em 12em 1fr; gap: 8px; align-items: center; margin: 6px 0; }
+.mv-row select, .mv-row input { width: 100%; box-sizing: border-box; }

@@ -154,6 +154,7 @@ You will need to create these accounts; I can do the rest.
    - Emails (through the game's Gmail): invitations, your turn, a reminder, the computer has taken over, game over. Each player can turn them off per game. Whoever's click brings a new turn round isn't emailed for it.
    - Going quiet: the host chooses when a reminder goes (default 2 days) and when the computer takes over (default 7, or never). The host can hand a seat over at any time, other players once it's late. The player can take it back whenever they like.
    - View-only link for spectators, no sign-in needed.
+   - Putting a game on one computer online — *built 21 Dec*: "put this game online" at the foot of its panel (signed in). Each seat becomes me, someone I invite, or the computer; the game goes on exactly where it was, with orders already given. The copy kept in the browser is removed. The server checks the game can be read and that it isn't over; the whole-game replay doesn't travel, so the recap starts afresh.
    - Publishing steps: run `supabase/002_online_games.sql`; add the GitHub secret `SUPABASE_ACCESS_TOKEN`; add the Supabase function secrets `GMAIL_USER` and `GMAIL_APP_PASSWORD`; push; run `supabase/003_reminders.sql`.
 9. **Computer players**
    - The simple bot — *done (16 Dec)*: holds its ground under the player's own standing orders, brings spare units up to its borders in consolidation, hires pololū and koa and places them where it's most exposed. Never attacks or expands. With only computers left to move, a game rests.

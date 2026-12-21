@@ -89,7 +89,8 @@ async function serve(req: Request): Promise<Response> {
 	const reply = (x: unknown) => new Response(JSON.stringify(x), { headers: { ...CORS, "Content-Type": "application/json" } });
 	try {
 		const text = await req.text();
-		if (text.length > 200_000) return reply({ error: "That's too much to send at once." });
+		// a game being moved online carries the whole game; anything else is small
+		if (text.length > (text.startsWith('{"action":"import"') ? 3_000_000 : 200_000)) return reply({ error: "That's too much to send at once." });
 		const body = JSON.parse(text) as Record<string, unknown>;
 		return reply(await handle(deps, body && typeof body === "object" ? body : {}, req.headers.get("Authorization")));
 	} catch (e) {
