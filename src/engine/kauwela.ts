@@ -24,7 +24,7 @@
 // but the attack (it is defending aggressively).
 
 import { noteSeason } from "./history";
-import { hasBeach, isAdjacent, landNeighbours, moku, region, sea } from "./board";
+import { hasBeach, isAdjacent, isPlanet, landNeighbours, moku, region, sea } from "./board";
 import { attackMoku, captureBeached, navalContact } from "./battles";
 import { leaderlessDefections } from "./mana";
 import { aliiAttackCount, WAA_STATS } from "./rules";
@@ -320,7 +320,7 @@ export function doWaaAction(state: GameState, w: Waa, action: WaaAction, ctx: Ct
 		case "move": {
 			if (w.position.state !== "sea") return fail(ctx, state, `${who} must launch before moving`, step);
 			const to = region(action.to);
-			if (to.kind !== "sea" || !isAdjacent(w.position.sea, action.to)) {
+			if (to.kind !== "sea" || !isAdjacent(w.position.sea, action.to, isPlanet(state))) {
 				return fail(ctx, state, `${who} cannot sail from ${sea(w.position.sea).name} to ${to.name}`, step);
 			}
 			const used = ctx.movesUsed.get(w.id) ?? 0;

@@ -163,7 +163,10 @@ You will need to create these accounts; I can do the rest.
    - Playing against the computer — *done (20 Dec)*: "Play against the computer" on the opening screen, and computer seats in any game on one computer. If no people are left, the computers can be watched a round at a time.
    - Its aliʻi at sea — *done (20 Dec)*: it sails with its troops where that's the best use of them, weighing the risk of being met at sea, and uses the longer range, repeat landings, extra attacks and marches inland its mana brings. (Waʻa escorting it no longer get its bonuses, since 21 Dec: the bot doesn't yet plan voyages in convoy.) In 120 four-player games between bots, those whose aliʻi could sail won 69 and those whose couldn't 36.
    - Possible next steps: longer-range planning (a goal for each bot, such as an island to complete or a rival to cut down, and moves scored by whether they serve it), several forces timed against one moku, and difficulty levels.
-10. **Polish**
+10. **Setup options**
+   - Planet Hawaiʻi — *built 24 Dec*: chosen when the game is made, fixed for the game, off by default. Kahiki Channel (`kahiki-channel`, drawn as an inset in the open sea at the lower left, only in these games) lies next to K1, N1, H2 and H3; it's a channel, so no battles there. Arrows at the board's edges and on the channel show the way; routes and replays go off one edge and come on at the channel. Only sea links change (`neighbours`/`seaNeighbours` take the game's setting). The bots use it without changes: in 12 four-player bot games they sent waʻa through it 124 times.
+11. **Polish**
+   - Units at a glance — *built 24 Dec*: a table in the upper right of the map (missile, melee, at sea, specials), folded to a button when not wanted; remembered in the browser. Links to the rules' unit table.
    - Opening screen and illustrated rules — *built 20 Dec*
    - Orders window, new-order highlight, order-to-route highlight, bigger waʻa — *built 17 Dec*
    - Replay pacing: quicker for uneventful moves (optional)

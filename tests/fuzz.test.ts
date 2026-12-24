@@ -1,7 +1,7 @@
 // Random legal orders for every player, many games: resolution must never throw, and the
 // board must stay consistent afterwards.
 import { describe, expect, it } from "vitest";
-import { landNeighbours, MOKU, hasBeach, seaNeighbours } from "../src/engine/board";
+import { isPlanet, landNeighbours, MOKU, hasBeach, seaNeighbours } from "../src/engine/board";
 import { emptyOrders, previewOrders, submitKauwela } from "../src/engine/kauwela";
 import { randomHiringOrder, submitConsolidation, submitHiring } from "../src/engine/makahiki";
 import { nextFloat, type Rng } from "../src/engine/rng";
@@ -27,7 +27,7 @@ function randomOrders(s: GameState, pid: PlayerId, rng: Rng): KauwelaOrders {
 					if (here.length) trial.push({ type: "embark", moku: pos.moku, units: here.map((u) => u.id) });
 				} else trial.push({ type: "launch" });
 			} else {
-				if (r < 0.5) trial.push({ type: "move", to: pick(rng, seaNeighbours(pos.sea)) });
+				if (r < 0.5) trial.push({ type: "move", to: pick(rng, seaNeighbours(pos.sea, isPlanet(s))) });
 				else {
 					const shores = MOKU.filter((m) => hasBeach(m.id, pos.state === "sea" ? pos.sea : "")).map((m) => m.id);
 					if (!shores.length) continue;

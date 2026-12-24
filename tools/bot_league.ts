@@ -43,11 +43,12 @@ function order(s: GameState, p: PlayerId, e: (typeof side)[0], rng: { state: num
 
 const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0, sailed: 0, landings: 0, aliiLost: 0 }));
 let finished = 0;
+let kahiki = 0; // waʻa sent through Kahiki Channel (Planet Hawaiʻi)
 let length = 0;
 for (let g = 0; g < games; g++) {
 	// half the seats each, swapped every other game with the same deal
 	const seat = (p: number) => (p + g) % 2;
-	let s = newGame(["A", "B", "C", "D", "E", "F", "G"].slice(0, players), 1000 + (g >> 1), { deal: "random", placement: "players" });
+	let s = newGame(["A", "B", "C", "D", "E", "F", "G"].slice(0, players), 1000 + (g >> 1), { deal: "random", placement: "players", ...(args.planet ? { planet: true } : {}) });
 	const rng = { state: g * 7919 + 1 };
 	while (s.phase.name !== "over" && s.round <= rounds) {
 		const p = pendingPlayers(s)[0];
@@ -60,6 +61,7 @@ for (let g = 0; g < games; g++) {
 			// how often the aliʻi goes to sea, and how many landings it makes
 			const alii = aliiOf(s, p)?.id;
 			for (const acts of Object.values((o as KauwelaOrders).waa)) {
+				if (acts.some((x) => x.type === "move" && x.to === "kahiki-channel")) kahiki++;
 				if (!acts.some((x) => x.type === "embark" && x.units.includes(alii ?? ""))) continue;
 				tally[seat(p)].sailed++;
 				tally[seat(p)].landings += acts.filter((x) => x.type === "beach").length;
@@ -86,6 +88,7 @@ for (let g = 0; g < games; g++) {
 		if (s.phase.name === "over" && s.phase.winner === p.id) t.wins++;
 	}
 }
+if (args.planet) console.log(`waʻa sent through Kahiki Channel: ${kahiki}`);
 console.log(`${games} games of ${players}: ${finished} won within ${rounds} rounds, ${(length / games).toFixed(1)} rounds each`);
 side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}  aliʻi sailed ${tally[i].sailed} (${tally[i].landings} landings), fell ${tally[i].aliiLost}`));
 if (args.time) for (const [k, v] of Object.entries(time)) console.log(`  ${k.padEnd(40)} mean ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1)} ms  worst ${Math.max(...v).toFixed(0)} ms`);

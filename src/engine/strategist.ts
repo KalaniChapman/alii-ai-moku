@@ -9,7 +9,7 @@
 //
 // It has to be quick: online, all the computers' turns run on the server within one request.
 
-import { hasBeach, landNeighbours, MOKU, moku, region, seaNeighbours, type RegionId } from "./board";
+import { hasBeach, isPlanet, landNeighbours, MOKU, moku, region, seaNeighbours, type RegionId } from "./board";
 import { botHiring, threat, towardsHome } from "./bot";
 import { DEFAULT_STANDING } from "./battles";
 import { aliiMoveCount, BASE_WAA_RANGE, emptyOrders, previewOrders, WAA_ACTION_LIMIT, WAA_ACTIONS_PER_MOVE } from "./kauwela";
@@ -41,8 +41,10 @@ class View {
 	readonly aboard = new Map<string, Unit[]>();
 	readonly mine: RegionId[] = [];
 	readonly held = new Map<PlayerId, number>(); // moku held by each player
+	readonly planet: boolean; // Planet Hawaiʻi: the sea wraps round
 
 	constructor(readonly s: GameState, readonly pid: PlayerId, readonly t: Temper) {
+		this.planet = isPlanet(s);
 		for (const u of Object.values(s.units)) {
 			const [map, key] = u.location.at === "moku" ? [this.at, u.location.moku] : [this.aboard, u.location.waa];
 			const list = map.get(key);
@@ -99,7 +101,7 @@ class View {
 		}
 		// waʻa that could land here, at two thirds: landing is hard
 		const beaches = new Set(moku(m).beaches.map((b) => b.sea));
-		for (const f of this.enemyFleets()) if (beaches.has(f.sea) || seaNeighbours(f.sea).some((z) => beaches.has(z))) out.push(f.punch * 0.66);
+		for (const f of this.enemyFleets()) if (beaches.has(f.sea) || seaNeighbours(f.sea, this.planet).some((z) => beaches.has(z))) out.push(f.punch * 0.66);
 		out.sort((a, b) => b - a);
 		this.dangersKnown.set(key, out);
 		return out;
@@ -251,7 +253,7 @@ function reach(v: View, start: RegionId, launching: boolean, force: number, rang
 	out.set(start, []);
 	for (let d = 0, edge = [start]; d < range && edge.length; d++) {
 		const next: RegionId[] = [];
-		for (const z of edge) for (const n of seaNeighbours(z)) {
+		for (const z of edge) for (const n of seaNeighbours(z, v.planet)) {
 			if (out.has(n) || !clear(n)) continue;
 			out.set(n, [...out.get(z)!, n]);
 			next.push(n);
@@ -266,7 +268,7 @@ function reach(v: View, start: RegionId, launching: boolean, force: number, rang
 function seaRisk(v: View, zones: RegionId[], force: number): number {
 	let worst = 0;
 	for (const f of v.enemyFleets()) {
-		if (zones.some((z) => !(region(z) as { channel?: boolean }).channel && (z === f.sea || seaNeighbours(z).includes(f.sea)))) worst = Math.max(worst, f.punch);
+		if (zones.some((z) => !(region(z) as { channel?: boolean }).channel && (z === f.sea || seaNeighbours(z, v.planet).includes(f.sea)))) worst = Math.max(worst, f.punch);
 	}
 	worst = worst ? roughWin(worst, force) : 0;
 	return v.t.fear * worst;
@@ -526,7 +528,7 @@ function answers(v: View, free: Map<RegionId, Unit[]>): KauwelaOrders["moku"] {
 		for (const w of Object.values(v.s.waa)) {
 			if (w.owner === v.pid) continue;
 			const from = w.position.state === "sea" ? v.aboard.get(w.id) ?? [] : v.enemies(w.position.moku);
-			if (from.length && moku(m).beaches.some((b) => b.sea === w.position.sea || seaNeighbours(w.position.sea).includes(b.sea))) worst = Math.max(worst, punch(countsOf(from.slice(0, WAA_STATS[w.type].capacity))));
+			if (from.length && moku(m).beaches.some((b) => b.sea === w.position.sea || seaNeighbours(w.position.sea, v.planet).includes(b.sea))) worst = Math.max(worst, punch(countsOf(from.slice(0, WAA_STATS[w.type].capacity))));
 		}
 		if (!worst) continue;
 		const alii = units.some((u) => u.type === "alii");
@@ -640,7 +642,7 @@ export function strategistHiring(state: GameState, pid: PlayerId, rng: Rng, t: T
 	pool.waa.forEach((type, i) => {
 		const m = havens[i % havens.length];
 		// the beach with most to reach from it
-		const open = (sea: RegionId) => MOKU.filter((x) => !owned.has(x.id) && (hasBeach(x.id, sea) || seaNeighbours(sea).some((z) => hasBeach(x.id, z)))).length;
+		const open = (sea: RegionId) => MOKU.filter((x) => !owned.has(x.id) && (hasBeach(x.id, sea) || seaNeighbours(sea, isPlanet(state)).some((z) => hasBeach(x.id, z)))).length;
 		order.waa.push({ moku: m, sea: moku(m).beaches.slice().sort((a, b) => open(b.sea) - open(a.sea))[0].sea, type });
 	});
 	if (gift.trainingGround) order.trainingGround = v.mine.slice().sort((a, b) => threat(state, pid, a) - threat(state, pid, b) || (dist.get(a) ?? 9) - (dist.get(b) ?? 9))[0];

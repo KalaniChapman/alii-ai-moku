@@ -8,10 +8,11 @@ import type { GameState } from "../src/engine/types";
 const NAMES = ["Kalani", "Pat", "Adam", "Dennis", "Rich", "Solomon", "Shawn"];
 
 describe("board data", () => {
-	it("has 31 moku (29 principal) and 20 sea zones", () => {
+	it("has 31 moku (29 principal) and 20 sea zones, and Kahiki Channel for Planet Hawaiʻi", () => {
 		expect(MOKU.length).toBe(31);
 		expect(PRINCIPAL_MOKU.length).toBe(29);
-		expect(SEAS.length).toBe(20);
+		expect(SEAS.length).toBe(21);
+		expect(SEAS[20].id).toBe("kahiki-channel"); // last, so the recap's records of older games still line up
 	});
 
 	it("has symmetric adjacency", () => {

@@ -4,7 +4,7 @@
 
 import { smooth } from "./seaPath";
 import background from "../data/background.json";
-import { IMPASSABLE, REGIONS, REGION_BY_ID, moku as mokuRegion, type Region, type RegionId } from "../engine/board";
+import { IMPASSABLE, KAHIKI, PLANET_LINKS, REGIONS, REGION_BY_ID, isPlanet, type Direction, moku as mokuRegion, type Region, type RegionId } from "../engine/board";
 import { UNIT_STATS, WAA_STATS, type UnitType, type WaaType } from "../engine/rules";
 import type { GameState, Player, Unit, Waa, WaaId } from "../engine/types";
 
@@ -180,7 +180,9 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 	const playerById = new Map(state.players.map((p) => [p.id, p]));
 	const regionLayer = el("g", { class: "regions" });
 	const labelLayer = el("g", { class: "labels" });
+	const planet = isPlanet(state);
 	for (const r of REGIONS) {
+		if (r.id === KAHIKI && !planet) continue; // only on Planet Hawaiʻi
 		regionLayer.appendChild(regionShape(r, state, playerById, opts));
 		labelLayer.appendChild(regionLabel(r));
 	}
@@ -208,6 +210,7 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 		islandLayer.appendChild(t);
 	}
 	svg.appendChild(islandLayer);
+	if (planet) svg.appendChild(planetLayer());
 	svg.appendChild(trainingGroundLayer(state, opts));
 	svg.appendChild(unitLayer(state, playerById, opts));
 	svg.appendChild(waaLayer(state, playerById, opts));
@@ -264,7 +267,7 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 }
 
 function regionShape(r: Region, state: GameState, players: Map<number, Player>, opts: BoardViewOptions): SVGPathElement {
-	const path = el("path", { d: r.path, class: `region ${r.kind}`, "data-id": r.id });
+	const path = el("path", { d: r.path, class: `region ${r.kind}${r.id === KAHIKI ? " kahiki" : ""}`, "data-id": r.id });
 	if (r.kind === "moku") {
 		const owner = state.owner[r.id];
 		const colour = owner === null || owner === undefined ? null : players.get(owner)?.colour;
@@ -406,6 +409,46 @@ function stackBadge(x: number, y: number, n: number): SVGGElement {
 	return g;
 }
 
+// Planet Hawaiʻi: an arrow pointing off the board from each linked sea zone, and one from each
+// door of Kahiki Channel, each saying where it leads
+function planetLayer(): SVGGElement {
+	const layer = el("g", { class: "planet" });
+	const AWAY: Record<Direction, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+	const arrow = ([x, y]: [number, number], way: Direction, text: string, tip: string) => {
+		const [dx, dy] = AWAY[way];
+		const [px, py] = [-dy, dx]; // across the arrow
+		const head: [number, number] = [x - dx * 3, y - dy * 3];
+		const tail: [number, number] = [x - dx * 26, y - dy * 26];
+		const g = el("g");
+		g.appendChild(el("path", { d: `M ${tail[0]} ${tail[1]} L ${head[0] - dx * 6} ${head[1] - dy * 6} M ${head[0]} ${head[1]} L ${head[0] - dx * 11 + px * 8} ${head[1] - dy * 11 + py * 8} L ${head[0] - dx * 11 - px * 8} ${head[1] - dy * 11 - py * 8} Z`, class: "planet-arrow" }));
+		const t = el("text", dx ? { x: tail[0] - dx * 4, y: tail[1] + 4, class: "planet-label", "text-anchor": dx > 0 ? "end" : "start" } : { x: tail[0], y: tail[1] - dy * 12 + (dy < 0 ? 4 : 0), class: "planet-label", "text-anchor": "middle" });
+		t.textContent = text;
+		g.appendChild(t);
+		const title = el("title");
+		title.textContent = tip;
+		g.appendChild(title);
+		layer.appendChild(g);
+	};
+	const channel = REGION_BY_ID[KAHIKI].name;
+	for (const link of PLANET_LINKS) {
+		const zone = REGION_BY_ID[link.zone].name;
+		const tip = `Planet Hawaiʻi: ${zone} and ${channel} are next to each other, round the far side of the world`;
+		arrow(link.edge, link.out, "to Kahiki", tip);
+		arrow(link.door, link.doorOut, `to ${zone}`, tip);
+	}
+	return layer;
+}
+
+// A route is drawn in pieces where it goes off one edge of the board and on at another
+function pieces(points: [number, number][]): [number, number][][] {
+	const out: [number, number][][] = [[]];
+	for (const p of points) {
+		if (Number.isNaN(p[0])) out.push([]);
+		else out[out.length - 1].push(p);
+	}
+	return out.filter((x) => x.length >= 2);
+}
+
 function routeLayer(routes: Route[]): SVGGElement {
 	const layer = el("g", { class: "routes" });
 	// One arrowhead marker per colour (context-stroke isn't supported everywhere)
@@ -416,15 +459,16 @@ function routeLayer(routes: Route[]): SVGGElement {
 		layer.appendChild(marker);
 	}
 	for (const r of routes) {
-		if (r.points.length < 2) continue;
-		const d = r.dashed ? smooth(r.points) : r.points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
-		const shadow = el("path", { d, class: "route-shadow" });
-		if (r.key) shadow.dataset.route = r.key;
-		layer.appendChild(shadow);
-		const path = el("path", { d, class: "route", stroke: r.colour, "marker-end": `url(#arrow-${r.colour.replace("#", "")})` });
-		if (r.key) path.dataset.route = r.key;
-		if (r.dashed) path.setAttribute("stroke-dasharray", "4 3");
-		layer.appendChild(path);
+		for (const points of pieces(r.points)) {
+			const d = r.dashed ? smooth(points) : points.map(([x, y], i) => `${i ? "L" : "M"} ${x} ${y}`).join(" ");
+			const shadow = el("path", { d, class: "route-shadow" });
+			if (r.key) shadow.dataset.route = r.key;
+			layer.appendChild(shadow);
+			const path = el("path", { d, class: "route", stroke: r.colour, "marker-end": `url(#arrow-${r.colour.replace("#", "")})` });
+			if (r.key) path.dataset.route = r.key;
+			if (r.dashed) path.setAttribute("stroke-dasharray", "4 3");
+			layer.appendChild(path);
+		}
 	}
 	return layer;
 }
@@ -450,11 +494,26 @@ export function startMovers(svg: Element, ms: number): void {
 		const dx = Number(icon.dataset.dx);
 		const dy = Number(icon.dataset.dy);
 		if (icon.dataset.via) {
-			const pts = JSON.parse(icon.dataset.via) as [number, number][];
+			// null marks where it goes off one edge of the board and comes on at another (Planet Hawaiʻi)
+			const raw = JSON.parse(icon.dataset.via) as ([number, number] | null)[];
+			const pts: [number, number][] = [];
+			const jumps = new Set<number>(); // a point reached by jumping, not by sailing
+			for (const p of raw) {
+				if (p) pts.push(p);
+				else jumps.add(pts.length);
+			}
+			const GAP = 40; // the time it's out of sight, as a distance sailed
 			const gone = [0];
-			for (let i = 1; i < pts.length; i++) gone.push(gone[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+			for (let i = 1; i < pts.length; i++) gone.push(gone[i - 1] + (jumps.has(i) ? GAP : Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])));
 			const all = gone[gone.length - 1] || 1;
-			icon.animate(pts.map(([x, y], i) => ({ offset: gone[i] / all, transform: `translate(${x - pts[0][0]}px, ${y - pts[0][1]}px)` })), { duration: ms, easing: "ease-in-out", fill: "forwards" });
+			const frames: Keyframe[] = [];
+			pts.forEach(([x, y], i) => {
+				const at = { offset: gone[i] / all, transform: `translate(${x - pts[0][0]}px, ${y - pts[0][1]}px)` };
+				if (jumps.has(i + 1)) frames.push({ ...at, opacity: 1 }, { offset: Math.min(1, (gone[i] + GAP * 0.1) / all), transform: at.transform, opacity: 0 });
+				else if (jumps.has(i)) frames.push({ offset: Math.max(0, (gone[i] - GAP * 0.1) / all), transform: at.transform, opacity: 0 }, { ...at, opacity: 1 });
+				else frames.push({ ...at, opacity: 1 });
+			});
+			icon.animate(frames, { duration: ms, easing: "ease-in-out", fill: "forwards" });
 			continue;
 		}
 		icon.animate([{ transform: "translate(0px, 0px)" }, { transform: `translate(${dx}px, ${dy}px)` }], {

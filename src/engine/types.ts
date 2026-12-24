@@ -73,6 +73,7 @@ export interface GameOptions {
 	placement: "players" | "random"; // starting units placed by each player, or at random
 	computers?: PlayerId[]; // on one screen: the players the computer plays (online, the server keeps track)
 	hotseatPrivacy: boolean; // on one screen: a hand-over screen between players, keeping each one's orders secret
+	planet?: boolean; // Planet Hawaiʻi: the sea wraps round from one end of the chain to the other (fixed for the game)
 }
 
 // One player's complete setup, submitted at once (the rules allow simultaneous placement)

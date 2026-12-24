@@ -2,7 +2,7 @@
 // browser runs the rules. Online: each player has their own, and the game server runs the
 // rules and sends each one only what they may see (see "online games" below).
 
-import { hasBeach, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
+import { hasBeach, isPlanet, KAHIKI, planetLink, type Direction, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
 import { submitForBot } from "./engine/online";
 import {
 	aliiMoveCount, BASE_WAA_RANGE, emptyOrders, inlandLimit, placeOfWaa, WAA_ACTION_LIMIT, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
@@ -81,6 +81,7 @@ let ngForm = {
 	deal: "random" as GameOptions["deal"],
 	placement: "players" as GameOptions["placement"],
 	privacy: true,
+	planet: false,
 	seed: "",
 	error: "",
 	// online games
@@ -870,15 +871,30 @@ function targetsForMode(): Set<RegionId> {
 }
 
 // The way between two points through these sea zones, round any land: by the middle of each
-// border crossed when there are several zones
+// border crossed when there are several zones. On Planet Hawaiʻi a way through Kahiki Channel
+// goes off one edge of the board and comes on at another: a point [NaN, NaN] marks the jump.
+const JUMP: [number, number] = [NaN, NaN];
+const AWAY: Record<Direction, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+const inset = ([x, y]: [number, number], way: Direction): [number, number] => [x - AWAY[way][0] * 6, y - AWAY[way][1] * 6];
 function voyage(from: [number, number], to: [number, number], seas: RegionId[]): [number, number][] {
 	const pts: [number, number][] = [from];
-	// sailing through three or more zones could take different ways round an island: hold to the order given
-	for (let i = 1; i < seas.length - 1; i++) {
+	const here = () => pts[pts.length - 1];
+	let last = seas.slice(-2); // the zones for the final stretch
+	for (let i = 1; i < seas.length; i++) {
+		const link = planetLink(seas[i - 1], seas[i]);
+		if (link) {
+			// off the board from one, on again at the other
+			const [out, back] = seas[i] === KAHIKI ? [inset(link.edge, link.out), inset(link.door, link.doorOut)] : [inset(link.door, link.doorOut), inset(link.edge, link.out)];
+			pts.push(...seaPath(here(), out, [seas[i - 1]]).slice(1), JUMP, back);
+			if (i === seas.length - 1) last = [seas[i]];
+			continue;
+		}
+		// sailing through three or more zones could take different ways round an island: hold to the order given
+		if (i === seas.length - 1) break;
 		const gate = sea(seas[i - 1]).gates[seas[i]];
-		if (gate) pts.push(...seaPath(pts[pts.length - 1], gate, [seas[i - 1], seas[i]]).slice(1));
+		if (gate) pts.push(...seaPath(here(), gate, [seas[i - 1], seas[i]]).slice(1));
 	}
-	pts.push(...seaPath(pts[pts.length - 1], to, seas.slice(-2)).slice(1));
+	pts.push(...seaPath(here(), to, last).slice(1));
 	return pts;
 }
 
@@ -1142,10 +1158,10 @@ function waaDestinations(waaId: WaaId): { seas: RegionId[]; shores: RegionId[] }
 	const ok = (...extra: WaaAction[]) => !check || couldAdd(waaId, extra);
 	if (w.position.state === "beached") {
 		if (!canAct) return { seas: [], shores: [] };
-		return { seas: [...(ok({ type: "launch" }) ? [at] : []), ...(canSail ? seaNeighbours(at).filter((to) => ok({ type: "launch" }, { type: "move", to })) : [])], shores: [] };
+		return { seas: [...(ok({ type: "launch" }) ? [at] : []), ...(canSail ? seaNeighbours(at, isPlanet(game)).filter((to) => ok({ type: "launch" }, { type: "move", to })) : [])], shores: [] };
 	}
 	return {
-		seas: canSail ? seaNeighbours(at).filter((to) => ok({ type: "move", to })) : [],
+		seas: canSail ? seaNeighbours(at, isPlanet(game)).filter((to) => ok({ type: "move", to })) : [],
 		shores: canAct ? MOKU.filter((m) => hasBeach(m.id, at)).map((m) => m.id).filter((m) => ok({ type: "beach", moku: m }) || inConsolidation()) : [],
 	};
 }
@@ -1935,7 +1951,7 @@ async function createOnline(): Promise<void> {
 	f.error = "";
 	draw();
 	const r = await ask<GameView>({
-		action: "create", title: f.title, deal: f.deal, placement: f.placement,
+		action: "create", title: f.title, deal: f.deal, placement: f.placement, planet: f.planet,
 		remindDays: Number(f.remind) || null, takeoverDays: Number(f.takeover) || null, standIn: f.standIn,
 		seats: settings.names.map((name, i) => ({ name, colour: settings.colours[i], kind: f.kinds[i], email: f.kinds[i] === "invite" ? f.emails[i].trim() : "" })),
 	});
@@ -2282,6 +2298,14 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "si-open":
 			signInOpen = true;
 			break;
+		case "units-ref":
+			unitsOpen = !unitsOpen;
+			try {
+				localStorage.setItem(UNITS_KEY, unitsOpen ? "open" : "closed");
+			} catch {
+				// private browsing: it's only remembered until the page is closed
+			}
+			return draw();
 		case "mv-open":
 			openMoving();
 			break;
@@ -3351,6 +3375,7 @@ function draw(): void {
 	try {
 		drawMenu();
 		drawCaption();
+		drawUnitsRef();
 		document.getElementById("side")!.innerHTML = sidebar();
 		drawWindow();
 		settleOrders();
@@ -3363,6 +3388,51 @@ function draw(): void {
 		resetSelection();
 		confirming = false;
 		document.getElementById("side")!.innerHTML = `<div class="errors"><p><b>Something went wrong drawing this panel.</b> The selection was cleared; your orders are kept. Please tell Claude: ${esc(String(e))} (seed ${seed}, round ${game.round})</p></div>` + sidebar();
+	}
+}
+
+// ---------- the units at a glance ----------
+// A small table in the upper right of the map, folded to a button when not wanted. Open the
+// first time; after that, as the player last left it (in this browser).
+
+const UNITS_KEY = "alii-ai-moku:units";
+let unitsOpen = (() => {
+	try {
+		return localStorage.getItem(UNITS_KEY) !== "closed";
+	} catch {
+		return true;
+	}
+})();
+
+function unitsRef(): string {
+	const s = UNIT_STATS;
+	const n = (v: number | null) => (v === null ? "–" : `${v}+`);
+	const rows: [UnitType, string, string, string, string, string][] = [
+		["pololu", "long spear", "", n(s.pololu.missile), n(s.pololu.melee), n(s.pololu.naval)],
+		["pikoi", "tripping cord", "the tripped can't strike", `${n(s.pikoi.missile)} trip`, `${n(s.pikoi.melee)} tripped`, n(s.pikoi.naval)],
+		["koa", "warrior", "", n(s.koa.missile), n(s.koa.melee), n(s.koa.naval)],
+		["ihe", "throwing spear", "", n(s.ihe.missile), n(s.ihe.melee), n(s.ihe.naval)],
+		["maa", "sling", "", n(s.maa.missile), n(s.maa.melee), n(s.maa.naval)],
+		["lua", "hand-to-hand", "better each round; mana only", n(s.lua.missile), `${n(s.lua.melee)} ▸ 3+`, n(s.lua.naval)],
+		["alii", "you", "bonuses for those with you", `${n(s.alii.missile)} rd 1`, n(s.alii.melee), n(s.alii.naval)],
+	];
+	const body = rows.map(([type, what, special, missile, melee, sea]) => `<tr>
+		<td><span class="ur-icon"><img src="${iconUrl(iconFor(type))}" alt="" /></span></td>
+		<td><span class="ur-name">${UNIT_STATS[type].name}</span><span class="ur-what">${what}${special ? ` · ${special}` : ""}</span></td>
+		<td class="ur-missile">${missile}</td><td>${melee}</td><td class="ur-sea">${sea}</td></tr>`).join("");
+	return `<div class="ur-head"><b>Units</b><span><a href="rules.html#units" target="_blank" rel="noopener">rules table</a> <button class="link" data-act="units-ref" aria-expanded="true" aria-label="Fold the units table">▴</button></span></div>
+		<table><thead><tr><th></th><th></th><th>missile</th><th>melee</th><th>sea</th></tr></thead><tbody>${body}</tbody></table>
+		<p class="ur-foot">d12: roll the number or higher to hit</p>`;
+}
+
+function drawUnitsRef(): void {
+	const el = document.getElementById("units-ref")!;
+	const shown = !menuOpen && !recap && !inDraft();
+	el.className = shown ? (unitsOpen ? "open" : "folded") : "";
+	const html = !shown ? "" : unitsOpen ? unitsRef() : `<button data-act="units-ref" aria-expanded="false">Units ▾</button>`;
+	if (el.innerHTML !== html && el.dataset.html !== html) {
+		el.innerHTML = html;
+		el.dataset.html = html;
 	}
 }
 
@@ -4068,6 +4138,8 @@ function readNewGameForm(): void {
 	ngForm.placement = (root.querySelector<HTMLInputElement>("input[name=ng-place]:checked")?.value ?? ngForm.placement) as GameOptions["placement"];
 	const priv = root.querySelector<HTMLInputElement>("#ng-privacy");
 	if (priv) ngForm.privacy = priv.checked;
+	const planet = root.querySelector<HTMLInputElement>("#ng-planet");
+	if (planet) ngForm.planet = planet.checked;
 	ngForm.seed = val("#ng-seed") ?? ngForm.seed;
 	root.querySelectorAll<HTMLSelectElement>(".ng-kind").forEach((el) => (ngForm.kinds[Number(el.dataset.i)] = el.value as "me" | "invite" | "computer"));
 	root.querySelectorAll<HTMLInputElement>(".ng-email").forEach((el) => (ngForm.emails[Number(el.dataset.i)] = el.value));
@@ -4092,7 +4164,7 @@ function newGameSettings(): NewGameSettings | string {
 	return {
 		names,
 		colours,
-		options: { deal: ngForm.deal, placement: ngForm.placement, hotseatPrivacy: ngForm.privacy, ...(computers.length ? { computers } : {}) },
+		options: { deal: ngForm.deal, placement: ngForm.placement, hotseatPrivacy: ngForm.privacy, ...(ngForm.planet ? { planet: true } : {}), ...(computers.length ? { computers } : {}) },
 		seed: seedText ? Number(seedText) : null,
 	};
 }
@@ -4141,6 +4213,8 @@ function newGameDialog(): string {
 		<h3>Starting units</h3>
 		${radio("ng-place", "players", f.placement, "Placed by each player", "4 more pololū and 2 pīkoi (no more than 2 in a moku), then the aliʻi with its escort and waʻa.")}
 		${radio("ng-place", "random", f.placement, "Placed at random", "Quick start: straight into the first Kauwela.")}
+		<h3>The map</h3>
+		<label class="ng-choice"><input type="checkbox" id="ng-planet" ${f.planet ? "checked" : ""} /> <span><b>Planet Hawaiʻi</b><br /><span class="hint">The sea wraps round the world. Kahiki Channel joins K1 and N1, at one end of the chain, to H2 and H3 at the other, so the islands at the ends are no longer safe corners.</span></span></label>
 		${f.online ? `<h3>If someone goes quiet</h3>
 		<div class="ng-quiet"><label>Send a reminder after ${select("", `id="ng-remind"`, [["1", "1 day"], ["2", "2 days"], ["3", "3 days"], ["5", "5 days"], ["", "never"]], f.remind)}</label>
 		<label>Let the computer play for them after ${select("", `id="ng-takeover"`, [["3", "3 days"], ["5", "5 days"], ["7", "7 days"], ["14", "14 days"], ["", "never: the host decides"]], f.takeover)}</label>
@@ -4221,6 +4295,7 @@ document.getElementById("modal")!.addEventListener("toggle", (e) => {
 	if (el.dataset?.more === "finished") showFinished = el.open;
 }, true);
 document.getElementById("menu")!.addEventListener("click", onClick);
+document.getElementById("units-ref")!.addEventListener("click", onClick);
 document.getElementById("modal")!.addEventListener("input", (e) => {
 	const el = e.target as HTMLInputElement;
 	if (el.id === "si-email") signIn.email = el.value;

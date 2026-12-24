@@ -41,7 +41,7 @@ interface Game {
 	host: string | null;
 	title: string;
 	status: "lobby" | "playing" | "over";
-	settings: { deal: "random" | "ranked"; placement: "players" | "random"; standIn?: "careful" | "bold" };
+	settings: { deal: "random" | "ranked"; placement: "players" | "random"; standIn?: "careful" | "bold"; planet?: boolean };
 	state: GameState | null;
 	version: number;
 	round: number;
@@ -295,7 +295,7 @@ async function create(d: Deps, me: string, b: Record<string, unknown>) {
 	const id = await d.rpc<string>("online_create", {
 		p_host: me,
 		p_title: line(b.title, 60) || "Aliʻi Ai Moku",
-		p_settings: { deal: b.deal === "ranked" ? "ranked" : "random", placement: b.placement === "random" ? "random" : "players", standIn: b.standIn === "bold" ? "bold" : "careful" },
+		p_settings: { deal: b.deal === "ranked" ? "ranked" : "random", placement: b.placement === "random" ? "random" : "players", standIn: b.standIn === "bold" ? "bold" : "careful", ...(b.planet === true ? { planet: true } : {}) },
 		p_remind: days(b.remindDays),
 		p_takeover: days(b.takeoverDays),
 		p_seats: seats,
@@ -381,13 +381,13 @@ async function importGame(d: Deps, me: string, b: Record<string, unknown>) {
 	const emailed = seats.filter((s) => s.email).length;
 	if (emailed) await mayInvite(d, me, emailed);
 	// online, everyone sees only their own side, and the computer seats are the server's to play
-	state.options = { deal: state.options?.deal ?? "random", placement: state.options?.placement ?? "players", hotseatPrivacy: false };
+	state.options = { deal: state.options?.deal ?? "random", placement: state.options?.placement ?? "players", hotseatPrivacy: false, ...(state.options?.planet === true ? { planet: true } : {}) };
 	state.replay = undefined;
 	const days = (x: unknown) => (Number.isInteger(x) && (x as number) >= 1 && (x as number) <= 60 ? (x as number) : null);
 	const id = await d.rpc<string>("online_create", {
 		p_host: me,
 		p_title: line(b.title, 60) || "Aliʻi Ai Moku",
-		p_settings: { deal: state.options?.deal === "ranked" ? "ranked" : "random", placement: state.options?.placement === "random" ? "random" : "players", standIn: b.standIn === "bold" ? "bold" : "careful" },
+		p_settings: { deal: state.options?.deal === "ranked" ? "ranked" : "random", placement: state.options?.placement === "random" ? "random" : "players", standIn: b.standIn === "bold" ? "bold" : "careful", ...(state.options?.planet === true ? { planet: true } : {}) },
 		p_remind: days(b.remindDays),
 		p_takeover: days(b.takeoverDays),
 		p_seats: seats,
@@ -409,7 +409,7 @@ async function begin(d: Deps, id: string, actor: string): Promise<void> {
 	for (let tries = 0; tries < 5; tries++) {
 		g = await load(d, id);
 		if (g.status !== "lobby") return; // someone else started it
-		const dealt = newGame(g.seats.map((s) => s.name), d.random(), { deal: g.settings.deal, placement: g.settings.placement, hotseatPrivacy: false });
+		const dealt = newGame(g.seats.map((s) => s.name), d.random(), { deal: g.settings.deal, placement: g.settings.placement, hotseatPrivacy: false, ...(g.settings.planet === true ? { planet: true } : {}) });
 		dealt.players.forEach((p, i) => (p.colour = g.seats[i].colour));
 		if (await save(d, g, dealt, actor)) return;
 	}
