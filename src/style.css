@@ -410,3 +410,7 @@ svg.pointing .route:not(.hot), svg.pointing .route-shadow:not(.hot) { opacity: 0
 #units-ref .ur-sea { color: #8fc3ea; }
 #units-ref .ur-foot { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
 .bot-buttons { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.units .unit.picked .unit-bg { fill: #ffd54a; }
+.units .unit { cursor: pointer; }
+.rally-flag { font-size: 13px; fill: #ffd54a; paint-order: stroke; stroke: rgba(0, 0, 0, 0.7); stroke-width: 2px; }
+.rally-keep { display: block; margin: 4px 0; font-size: 13px; }

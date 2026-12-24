@@ -73,6 +73,9 @@ export function iconFor(type: UnitType): string {
 export interface BoardViewOptions {
 	onRegionClick?: (id: RegionId) => void;
 	onWaaClick?: (ids: WaaId[]) => void; // every waʻa in the stack clicked
+	onUnitClick?: (moku: RegionId, type: UnitType, owner: number) => void; // a unit picture in a moku clicked
+	picked?: { moku: RegionId; types: Set<UnitType> }; // units picked to move, picked out on the map
+	rally?: RegionId[]; // the planning player's rally points
 	selected?: RegionId | null;
 	selectedWaa?: WaaId | null;
 	mine?: number | null; // the player giving orders: their waʻa are outlined as things to click
@@ -223,6 +226,19 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 	}
 	svg.appendChild(islandLayer);
 	if (planet) svg.appendChild(planetLayer());
+	if (opts.rally?.length) {
+		const flags = el("g", { class: "rally" });
+		for (const m of opts.rally) {
+			const [x, y] = REGION_BY_ID[m].label;
+			const t = el("text", { x: x + 14, y: y - ICON_H - 2, class: "rally-flag" });
+			t.textContent = "⚑";
+			const title = el("title");
+			title.textContent = `Rally point for ${(REGION_BY_ID[m] as { island?: string }).island}`;
+			t.appendChild(title);
+			flags.appendChild(t);
+		}
+		svg.appendChild(flags);
+	}
 	svg.appendChild(trainingGroundLayer(state, opts));
 	svg.appendChild(unitLayer(state, playerById, opts));
 	svg.appendChild(waaLayer(state, playerById, opts));
@@ -360,6 +376,13 @@ function unitLayer(state: GameState, players: Map<number, Player>, opts: BoardVi
 			const planned = key.startsWith("1:");
 			const icon = unitIcon(UNIT_ICON[type], players.get(owner)!.colour, x, y, ICON_W, ICON_H, group.length, `${UNIT_STATS[type].name} ×${group.length} (${players.get(owner)!.name})${planned ? " — planned to arrive" : ""}`);
 			if (planned) icon.classList.add("planned");
+			else if (opts.picked?.moku === mokuId && opts.picked.types.has(type) && owner === opts.mine) icon.classList.add("picked");
+			if (opts.onUnitClick && !planned) {
+				icon.addEventListener("click", (e) => {
+					e.stopPropagation();
+					opts.onUnitClick!(mokuId, type, owner);
+				});
+			}
 			stack.appendChild(icon);
 		});
 		// the counts go on top, so the next icon along doesn't cover them

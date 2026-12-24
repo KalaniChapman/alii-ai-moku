@@ -86,7 +86,22 @@ function cleanStanding(x: unknown): StandingOrders {
 		...(o.acceptChallenge !== undefined ? { acceptChallenge: o.acceptChallenge === true } : {}),
 		...(o.honourDuel !== undefined ? { honourDuel: o.honourDuel === true } : {}),
 		...(o.duelReviewed !== undefined ? { duelReviewed: o.duelReviewed === true } : {}),
+		...(o.rally !== undefined ? { rally: cleanRally(o.rally) } : {}),
 	};
+}
+
+// Rally points: at most one moku for each island, on that island, and how many to leave behind
+function cleanRally(x: unknown): NonNullable<StandingOrders["rally"]> {
+	const out: NonNullable<StandingOrders["rally"]> = {};
+	for (const [island, v] of Object.entries(obj(x))) {
+		const r = obj(v);
+		const m = mok(r.moku);
+		if ((REGION_BY_ID[m] as { island?: string }).island !== island) bad();
+		const keep = r.keep === undefined ? undefined : Number(r.keep);
+		if (keep !== undefined && !(Number.isInteger(keep) && keep >= 0 && keep <= 20)) bad();
+		out[island] = { moku: m, ...(keep ? { keep } : {}) };
+	}
+	return out;
 }
 
 function cleanWaaAction(x: unknown): WaaAction {

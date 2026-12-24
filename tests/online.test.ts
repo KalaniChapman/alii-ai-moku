@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { advanceGame, cleanOrder, pendingPlayers, submitForBot, submitOrder, turnKey, viewFor } from "../src/engine/online";
 import { emptyOrders } from "../src/engine/kauwela";
-import { landNeighbours } from "../src/engine/board";
+import { landNeighbours, moku } from "../src/engine/board";
 import { newGame } from "../src/engine/setup";
 import { mokuOwnedBy, unitsInMoku } from "../src/engine/state";
 import { nextFloat } from "../src/engine/rng";
@@ -131,5 +131,23 @@ describe("orders from the network", () => {
 	it("passes a real player's orders through unchanged", () => {
 		const o = { ...emptyOrders(), standing: structuredClone(DEFAULT_STANDING) };
 		expect(cleanOrder(s, 0, o)).toEqual({ ok: true, value: o });
+	});
+});
+
+describe("rally points", () => {
+	it("are kept with the standing orders, from a Kauwela or a consolidation, and hidden from others", () => {
+		let s = newGame(["A", "B"], 7, { placement: "random" });
+		const mine = mokuOwnedBy(s, 0)[0];
+		const island = moku(mine).island;
+		const standing = { ...DEFAULT_STANDING, rally: { [island]: { moku: mine, keep: 1 } } };
+		const order = cleanOrder(s, 0, { ...emptyOrders(), standing, land: [{ units: [], path: [], rally: true }].slice(1) });
+		expect(order.ok).toBe(true);
+		expect(cleanOrder(s, 0, { ...emptyOrders(), standing: { ...standing, rally: { Nowhere: { moku: mine } } } }).ok).toBe(false);
+		expect(cleanOrder(s, 0, { ...emptyOrders(), standing: { ...standing, rally: { [island]: { moku: mine, keep: -1 } } } }).ok).toBe(false);
+		const r = submitOrder(s, 0, order.ok ? order.value : emptyOrders());
+		expect(r.ok).toBe(true);
+		s = r.ok ? r.value : s;
+		expect(s.players[0].standing?.rally?.[island]).toEqual({ moku: mine, keep: 1 });
+		expect(viewFor(s, [1]).players[0].standing).toBeUndefined();
 	});
 });

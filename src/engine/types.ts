@@ -19,6 +19,10 @@ export interface StandingOrders {
 	acceptChallenge?: boolean; // accept a regular champion's challenge (an aliʻi challenge must be accepted)
 	honourDuel?: boolean; // if our champion loses: honour it (withdraw / call off the attack), or fight on (costs mana)
 	duelReviewed?: boolean; // the player has looked at these since aliʻi became targets (round 2)
+	// Rally points, by island: each Kauwela and consolidation the player's units elsewhere on
+	// the island gather towards that moku, leaving `keep` in each, while none of the land joined
+	// to it borders anyone else's. Only the interface reads these: it fills in the moves.
+	rally?: Record<string, { moku: RegionId; keep?: number }>;
 }
 
 export type DuelChallenge = "never" | "champion" | "alii";
@@ -102,6 +106,7 @@ export interface LandMove {
 	// Pressing inland after a landing (4.2): units landing at this moku this Kauwela, led by an
 	// aliʻi with two or more attacks, march on from there using the aliʻi's further attacks
 	fromLanding?: RegionId;
+	rally?: boolean; // filled in by a rally point (the interface's own mark; not sent)
 }
 
 export interface KauwelaOrders {

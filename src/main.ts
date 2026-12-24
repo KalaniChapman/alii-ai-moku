@@ -724,9 +724,83 @@ function draft(): KauwelaOrders {
 	const drafts = inKauwela() ? kDrafts : cDrafts;
 	if (!drafts[planner]) {
 		drafts[planner] = emptyOrders();
-		if (inKauwela()) drafts[planner].standing = structuredClone(game.players[planner].standing ?? DEFAULT_STANDING);
+		// standing orders go with consolidation too, for the rally points they carry
+		if (inKauwela() || inConsolidation()) drafts[planner].standing = structuredClone(game.players[planner].standing ?? DEFAULT_STANDING);
+		rallyMoves(drafts[planner]);
 	}
 	return drafts[planner];
+}
+
+// ---- rally points ----
+// On an island where none of the player's land joined to the rally point borders anyone
+// else's, their units elsewhere on it move towards it, leaving `keep` in each moku. The moves
+// are added to the orders like any others (marked, so they can be made again when the rally
+// point changes), and can be removed or replaced.
+
+// The player's land joined to a moku by land, and whether any of it borders someone else's
+function joinedLand(m: RegionId, pid: PlayerId): { moku: RegionId[]; border: boolean } {
+	const owned = (x: RegionId) => game.owner[x] === pid;
+	const out = [m];
+	for (let i = 0; i < out.length; i++) for (const n of landNeighbours(out[i])) if (owned(n) && !out.includes(n)) out.push(n);
+	return { moku: out, border: out.some((x) => landNeighbours(x).some((n) => !owned(n))) };
+}
+
+function rallyMoves(d: KauwelaOrders): void {
+	d.land = d.land.filter((o) => !o.rally);
+	const rally = d.standing?.rally;
+	if (!rally || planner === null || !(inKauwela() || inConsolidation())) return;
+	const pid = planner;
+	const busy = new Set<UnitId>(d.land.flatMap((o) => o.units));
+	for (const acts of Object.values(d.waa)) for (const a of acts) if (a.type === "embark" || a.type === "land") a.units.forEach((u) => busy.add(u));
+	for (const { moku: target, keep = 0 } of Object.values(rally)) {
+		if (game.owner[target] !== pid) continue;
+		const land = joinedLand(target, pid);
+		if (land.border) continue;
+		// steps to the rally point
+		const dist = new Map<RegionId, number>([[target, 0]]);
+		for (const queue = [target]; queue.length; ) {
+			const m = queue.shift()!;
+			for (const n of landNeighbours(m)) if (land.moku.includes(n) && !dist.has(n)) {
+				dist.set(n, dist.get(m)! + 1);
+				queue.push(n);
+			}
+		}
+		for (const m of land.moku) {
+			if (m === target) continue;
+			const here = unitsInMoku(game, m).filter((u) => u.owner === pid && !busy.has(u.id));
+			// the cheapest stay behind; the aliʻi goes only with others
+			const stay = here.filter((u) => u.type !== "alii").sort((a, b) => (UNIT_STATS[a.type].cost ?? 99) - (UNIT_STATS[b.type].cost ?? 99)).slice(0, keep);
+			let go = here.filter((u) => !stay.includes(u));
+			if (go.every((u) => u.type === "alii") && stay.length) go = [];
+			if (!go.length) continue;
+			const limit = inKauwela() && go.some((u) => u.type === "alii") ? aliiMoveCount(game.players[pid].mana) : 1;
+			const path: RegionId[] = [];
+			for (let at = m; path.length < limit && dist.get(at)! > 0; ) {
+				at = landNeighbours(at).find((n) => dist.get(n) === dist.get(at)! - 1)!;
+				path.push(at);
+			}
+			d.land.push({ units: go.map((u) => u.id), path, rally: true });
+		}
+	}
+}
+
+// Units given another order are taken out of the moves a rally point made for them
+function releaseRally(ids: UnitId[]): void {
+	const d = draft();
+	d.land = d.land.flatMap((o) => (o.rally ? (o.units.some((u) => ids.includes(u)) ? (o.units.filter((u) => !ids.includes(u)).length ? [{ ...o, units: o.units.filter((u) => !ids.includes(u)) }] : []) : [o]) : [o]));
+}
+
+// The island's rally point, if there's one
+const rallyOf = (island: string) => standing().rally?.[island];
+
+function setRally(island: string, value: { moku: RegionId; keep?: number } | null): void {
+	const d = draft();
+	const st = (d.standing ??= structuredClone(DEFAULT_STANDING));
+	const rally = { ...(st.rally ?? {}) };
+	if (value) rally[island] = value;
+	else delete rally[island];
+	st.rally = rally;
+	rallyMoves(d);
 }
 
 function standing(): StandingOrders {
@@ -802,7 +876,7 @@ function landMovable(mokuId: RegionId): Unit[] {
 	if (planner === null) return [];
 	const busy = new Set<UnitId>();
 	const d = draft();
-	d.land.forEach((m) => m.units.forEach((id) => busy.add(id)));
+	d.land.forEach((m) => !m.rally && m.units.forEach((id) => busy.add(id)));
 	// units planned to go aboard (or ashore from) a waʻa can't also march
 	for (const actions of Object.values(d.waa)) for (const a of actions) if (a.type === "embark" || a.type === "land") a.units.forEach((id) => busy.add(id));
 	return unitsInMoku(game, mokuId).filter((u) => u.owner === planner && !busy.has(u.id));
@@ -813,8 +887,34 @@ function waaUnitPool(waaId: WaaId, op: "embark" | "land", mokuId: RegionId): Uni
 	const after = navalPreview();
 	if (op === "land") return unitsOnWaa(after, waaId);
 	// units may march first and then go aboard: use the board with the land moves played out
-	const full = preview(draft()).state;
+	const full = preview({ ...draft(), land: draft().land.filter((o) => !o.rally) }).state;
 	return unitsInMoku(full, mokuId).filter((u) => u.owner === planner);
+}
+
+// Every unit in a pool picked, as many as there's room for, the strongest first
+function allPicked(pool: Unit[], room = Infinity): typeof picks {
+	const out: typeof picks = {};
+	for (const t of UNIT_ORDER) {
+		const n = Math.min(pool.filter((u) => u.type === t).length, room);
+		if (n) out[t] = n;
+		room -= n;
+	}
+	return out;
+}
+
+// Moving units on land: clicking one of your moku picks everyone there who can still move (the
+// aliʻi too), so a second click on a neighbour sends them; clicking a unit on the map picks
+// only that kind
+const movingPhase = () => canPlan() && (inKauwela() || inConsolidation());
+
+function selectMoku(id: RegionId, only?: UnitType): void {
+	resetSelection();
+	selectedMoku = id;
+	openWindow();
+	if (!movingPhase()) return;
+	const pool = landMovable(id);
+	picks = only ? { [only]: pool.filter((u) => u.type === only).length } : allPicked(pool);
+	if (!pickedUnits(pool).length) picks = {};
 }
 
 function pickedUnits(pool: Unit[]): UnitId[] {
@@ -1005,6 +1105,7 @@ function describeLandMove(m: LandMove): string {
 // ---------- actions ----------
 
 function addWaaAction(waaId: WaaId, action: WaaAction): void {
+	if (action.type === "embark") releaseRally(action.units);
 	(draft().waa[waaId] ??= []).push(action);
 }
 
@@ -1020,6 +1121,12 @@ function onRegionClick(id: RegionId): void {
 		return draw();
 	}
 	if (mode.kind === "path") {
+		// the last moku clicked again: stop there (or, before any step, give up)
+		if (id === (mode.path[mode.path.length - 1] ?? mode.from)) {
+			if (mode.path.length) finishPath();
+			else mode = { kind: "idle" };
+			return draw();
+		}
 		if (!targetsForMode().has(id)) return;
 		mode.path.push(id);
 		if (mode.path.length >= mode.limit) finishPath();
@@ -1042,16 +1149,33 @@ function onRegionClick(id: RegionId): void {
 		sendWaa(selectedWaa, id);
 		return draw();
 	}
-	resetSelection();
-	selectedMoku = id;
-	openWindow();
+	// the selected moku clicked again: let it go
+	if (mode.kind === "idle" && selectedMoku === id && !selectedWaa && !fleetSel && !stack) {
+		resetSelection();
+		return draw();
+	}
+	selectMoku(id);
+	draw();
+}
+
+// One of the unit pictures on the map clicked: one of yours, where it isn't somewhere to move
+// to, picks that kind of unit there; otherwise it's the same as clicking the moku
+function onUnitClick(id: RegionId, type: UnitType, owner: PlayerId): void {
+	if (playback || recap || confirming || newGameOpen || handover !== null) return;
+	const target = mode.kind === "path" || (pickedHere().length && selectedMoku !== id && targetsForMode().has(id));
+	if (owner !== planner || !movingPhase() || target || mode.kind !== "idle" || selectedWaa || fleetSel) return onRegionClick(id);
+	if (!landMovable(id).some((u) => u.type === type)) return onRegionClick(id);
+	selectMoku(id, type);
 	draw();
 }
 
 // A waʻa, or a stack of them, clicked on the map. With several, the window asks which.
 function onWaaClick(ids: WaaId[]): void {
 	if (playback || recap || confirming || newGameOpen || handover !== null) return;
-	const chosen = pickedHere().length ? { ...picks } : {};
+	// units picked in a moku go aboard only a waʻa that's there
+	const w = game.waa[ids[0]];
+	const there = !!w && !!selectedMoku && (w.position.state === "beached" ? w.position.moku === selectedMoku : hasBeach(selectedMoku, w.position.sea));
+	const chosen = pickedHere().length && there ? { ...picks } : {};
 	const from = selectedMoku;
 	resetSelection();
 	stack = { ids, picks: chosen, from };
@@ -1066,7 +1190,17 @@ function chooseWaa(id: WaaId): void {
 	selectedWaa = id;
 	openWindow();
 	if (waiting?.from && Object.keys(waiting.picks).length) boardChosen(id, waiting.from, waiting.picks);
+	else pickCrew([id]);
 	draw();
+}
+
+// A waʻa (or fleet) on a beach with no orders yet: everyone there who can go is picked to go
+// aboard, the aliʻi first, as many as there's room for
+function pickCrew(ids: WaaId[]): void {
+	const w = navalPreview().waa[ids[0]];
+	if (!movingPhase() || !w || w.owner !== planner || w.position.state !== "beached" || ids.some((id) => draft().waa[id]?.length)) return;
+	const room = ids.reduce((n, id) => n + waaRoom(id), 0);
+	picks = allPicked(waaUnitPool(ids[0], "embark", w.position.moku), room);
 }
 
 // Which of the waʻa in a stack? Each with its name, who's aboard, and whether it has orders
@@ -1182,7 +1316,51 @@ function couldAdd(waaId: WaaId, extra: WaaAction[]): boolean {
 }
 
 // Where a waʻa could go next, from where its orders so far leave it
+// Kauwela: everywhere a waʻa could get to from where its orders have taken it so far, and the
+// steps that take it there (launching first if it's on a beach, then the shortest way, and
+// beaching if it's a shore). A destination clicked is a whole voyage, not one step of it.
+function waaVoyages(waaId: WaaId): Map<RegionId, WaaAction[]> {
+	const out = new Map<RegionId, WaaAction[]>();
+	const after = navalPreview();
+	const w = after.waa[waaId];
+	if (!inKauwela() || !w || w.owner !== planner) return out;
+	const beached = w.position.state === "beached";
+	const actionsLeft = waaActionsLeft(waaId);
+	if (beached && actionsLeft < 1) return out;
+	const movesLeft = waaRange(after, w, besideAlii(waaId)) - waaMovesPlanned(waaId);
+	const start: WaaAction[] = beached ? [{ type: "launch" }] : [];
+	// past the usual limits it can go only where the aliʻi goes: those are tried out in full
+	const fits = (seq: WaaAction[]) => {
+		const moves = waaMovesPlanned(waaId) + seq.filter((a) => a.type === "move").length;
+		const acts = waaActionsPlanned(waaId) + seq.filter((a) => a.type !== "move").length;
+		return moves <= BASE_WAA_RANGE && acts <= WAA_ACTION_LIMIT ? acts - waaActionsPlanned(waaId) <= actionsLeft : couldAdd(waaId, seq);
+	};
+	const ways = new Map<RegionId, RegionId[]>([[w.position.sea, []]]);
+	for (let d = 0, edge = [w.position.sea]; d < movesLeft && edge.length; d++) {
+		const next: RegionId[] = [];
+		for (const z of edge) for (const n of seaNeighbours(z, isPlanet(game))) if (!ways.has(n)) {
+			ways.set(n, [...ways.get(z)!, n]);
+			next.push(n);
+		}
+		edge = next;
+	}
+	for (const [z, way] of ways) {
+		const seq: WaaAction[] = [...start, ...way.map((to): WaaAction => ({ type: "move", to }))];
+		if (seq.length && fits(seq)) out.set(z, seq);
+		for (const m of MOKU) {
+			if (!hasBeach(m.id, z) || out.has(m.id) || (beached && !way.length && w.position.state === "beached" && m.id === w.position.moku)) continue;
+			const there: WaaAction[] = [...seq, { type: "beach", moku: m.id }];
+			if (fits(there)) out.set(m.id, there);
+		}
+	}
+	return out;
+}
+
 function waaDestinations(waaId: WaaId): { seas: RegionId[]; shores: RegionId[] } {
+	if (inKauwela()) {
+		const v = [...waaVoyages(waaId).keys()];
+		return { seas: v.filter((x) => region(x).kind === "sea"), shores: v.filter((x) => region(x).kind === "moku") };
+	}
 	const after = navalPreview();
 	const w = after.waa[waaId];
 	if (!w || w.owner !== planner) return { seas: [], shores: [] };
@@ -1233,6 +1411,13 @@ function fleetLaunch(ids: WaaId[]): void {
 
 function fleetSend(ids: WaaId[], to: RegionId): void {
 	windowNote = null;
+	const seq = waaVoyages(ids[0]).get(to);
+	if (seq && (seq.some((a) => a.type === "move") || seq[0].type === "launch")) {
+		// the same way for all of them: launch together, sail, and beach together
+		if (seq[0].type === "launch") fleetLaunch(ids);
+		for (const a of seq) if (a.type !== "launch") for (const id of ids) addWaaAction(id, a);
+		return;
+	}
 	if (region(to).kind === "sea") {
 		const w = navalPreview().waa[ids[0]];
 		if (w?.position.state === "beached") fleetLaunch(ids);
@@ -1261,7 +1446,7 @@ function fleetBody(ids: WaaId[]): string {
 			const n = pickedUnits(pool).length;
 			html += transfer(pool, `In ${moku(at).name}`, `Aboard ${cargo.length + n}/${capacity}`, room, cargo);
 			html += `<div class="buttons"><button class="go" data-act="fleet-launch">${n ? `Launch all ${ids.length} with ${n} unit${n > 1 ? "s" : ""}` : `Launch all ${ids.length}`}</button></div>`;
-			if (d.seas.length > 1) html += `<p class="hint">…or click a highlighted sea zone to launch them all and sail there.</p>`;
+			if (d.seas.length > 1 || d.shores.length) html += `<p class="hint">…or click a highlighted sea zone or shore to launch them all and go there.</p>`;
 		} else html += `<p class="hint">They can't all leave the beach: give each its own orders.</p>`;
 	} else {
 		html += `<p>At sea in ${region(w.position.sea).name}. Aboard (${cargo.length}/${capacity}): ${cargo.length ? tally(cargo) : "no one"}.</p>`;
@@ -1339,6 +1524,16 @@ function sendWaa(waaId: WaaId, to: RegionId): void {
 	const w = navalPreview().waa[waaId];
 	if (!w) return;
 	windowNote = null;
+	// Kauwela: the whole way there, with everyone picked aboard; a shore in the zone it's
+	// already at sea in still asks what to do there
+	const seq = waaVoyages(waaId).get(to);
+	if (seq && !(w.position.state === "sea" && seq.length === 1 && seq[0].type === "beach" && (unitsOnWaa(navalPreview(), waaId).length || waaUnitPool(waaId, "embark", to).length))) {
+		for (const a of seq) {
+			if (a.type === "launch") launchWaa(waaId);
+			else addWaaAction(waaId, a);
+		}
+		return;
+	}
 	if (region(to).kind === "sea") {
 		if (w.position.state === "beached") launchWaa(waaId);
 		if (to !== w.position.sea) addWaaAction(waaId, { type: "move", to });
@@ -1459,7 +1654,7 @@ function waaBody(waaId: WaaId): string {
 			const n = pickedUnits(pool).length;
 			html += transfer(pool, `In ${moku(at).name}`, `Aboard ${cargo.length + n}/${capacity}`, waaRoom(waaId), cargo);
 			html += `<div class="buttons"><button class="go" data-act="waa-launch">${n ? `Launch with ${n} unit${n > 1 ? "s" : ""}` : "Launch empty"}</button>${cargo.length ? "" : `<button data-act="waa-scuttle" title="Destroy this waʻa so no one can capture it">Scuttle</button>`}</div>`;
-			if (d.seas.length > 1) html += `<p class="hint">…or click a highlighted sea zone to launch and sail there.</p>`;
+			if (d.seas.length > 1 || d.shores.length) html += `<p class="hint">…or click a highlighted sea zone or shore on the map: it launches with them, sails the shortest way there, and beaches if it's a shore.</p>`;
 		} else html += `<p class="hint">Beached at ${moku(at).name}, with no actions left.</p>`;
 	} else {
 		html += `<p>At sea in ${region(w.position.sea).name}. Aboard (${cargo.length}/${capacity}): ${cargo.length ? tally(cargo) : "no one"}.</p>`;
@@ -1501,10 +1696,27 @@ function mokuBody(id: RegionId): string {
 		html += transfer(pool, "Staying", "Moving", 99);
 		html += `<h4>${inKauwela() ? "March to" : "Move to"}</h4><div class="chips">${chips("go", landTargets(id), n > 0)}</div>`;
 		if (waa.length) html += `<h4>Board</h4><div class="chips">${waa.map((w) => `<button class="chip" data-act="board" data-waa="${w.id}" ${n ? "" : "disabled"}><i class="ic ic-waa"></i>${esc(w.name)}${w.position.state === "sea" ? " (at sea)" : ""}</button>`).join("")}</div>`;
-		html += `<p class="hint">${n ? "Or click a highlighted moku, or a waʻa, on the map." : "Choose who moves, then where to."}</p>`;
+		html += `<p class="hint">${n ? "Click a highlighted moku, or a waʻa, on the map to send them. Click a unit on the map to pick only that kind." : "Choose who moves, then where to."}</p>`;
 	} else if (!given.length) html += `<p class="hint">You have no units here to move.</p>`;
+	if (owner === planner && movingPhase()) html += rallyPanel(id);
 	if (inKauwela() && owner === planner) html += mokuDefencePanel(id);
 	return html;
+}
+
+// Making a moku the island's rally point, or changing how many stay behind
+function rallyPanel(id: RegionId): string {
+	const island = moku(id).island;
+	const r = rallyOf(island);
+	const active = !joinedLand(id, planner!).border;
+	if (r?.moku === id) {
+		const keep = r.keep ?? 0;
+		return `<h4>⚑ Rally point for ${island}</h4>
+			<p class="hint">Each Kauwela and consolidation your units elsewhere on ${island} move towards here, added to your orders where you can change them${active ? "" : `. Not now: some of your land joined to it borders someone else's`}.</p>
+			<label class="rally-keep">Leave in each moku ${select("rally-keep", `data-island="${esc(island)}"`, [0, 1, 2, 3, 4, 5].map((n) => [String(n), n ? String(n) : "none"]), String(keep))}</label>
+			<div class="buttons"><button data-act="rally-off" data-island="${esc(island)}">No rally point</button></div>`;
+	}
+	const now = r ? ` (now ${moku(r.moku).name})` : "";
+	return `<div class="buttons"><button data-act="rally-on" data-moku="${id}" title="Your units elsewhere on ${island} gather here each Kauwela and consolidation, while none of your land there borders anyone else's">⚑ Make this ${island}'s rally point${now}</button></div>`;
 }
 
 // Moku that units here could march to
@@ -1526,12 +1738,17 @@ function startPath(): { path: RegionId[]; limit: number } | null {
 
 function finishPath(): void {
 	if (mode.kind !== "path" || mode.path.length === 0) return;
+	releaseRally(mode.units);
 	draft().land.push({ units: mode.units, path: mode.path, ...(mode.fromLanding ? { fromLanding: mode.from } : {}) });
 	// the window stays open where the order was given, for more
 	const { from, fromLanding, waa } = mode;
 	resetSelection();
 	if (waa) selectedWaa = waa;
-	else if (!fromLanding) selectedMoku = from;
+	else if (!fromLanding) {
+		// any still there are picked, ready for the next
+		selectedMoku = from;
+		picks = allPicked(landMovable(from));
+	}
 }
 
 function submitCurrent(): void {
@@ -2593,6 +2810,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			resetSelection();
 			fleetSel = ids;
 			picks = waiting;
+			if (!Object.keys(picks).length) pickCrew(ids);
 			openWindow();
 			break;
 		}
@@ -2625,6 +2843,23 @@ function handleAction(act: string, data: DOMStringMap): void {
 				addWaaAction(waa, { type: "beach", moku: at });
 				mode = { kind: "idle" };
 			} else mode = { kind: "waaUnits", waa, op: data.op as "embark" | "land", moku: at };
+			break;
+		}
+		case "rally-on": {
+			const m = data.moku!;
+			const keep = rallyOf(moku(m).island)?.keep;
+			setRally(moku(m).island, { moku: m, ...(keep ? { keep } : {}) });
+			selectMoku(m);
+			break;
+		}
+		case "rally-off":
+			setRally(data.island!, null);
+			if (selectedMoku) selectMoku(selectedMoku);
+			break;
+		case "rally-keep": {
+			const r = rallyOf(data.island!);
+			if (r) setRally(data.island!, { moku: r.moku, ...(Number(data.value) ? { keep: Number(data.value) } : {}) });
+			if (selectedMoku) selectMoku(selectedMoku);
 			break;
 		}
 		case "units-confirm": {
@@ -3398,6 +3633,9 @@ function drawBoard(state: GameState, extra: { planned?: Set<string>; movers?: Mo
 			mine: canPlan() ? planner : null,
 			onRegionClick,
 			onWaaClick,
+			onUnitClick,
+			rally: canPlan() && movingPhase() ? Object.values(standing().rally ?? {}).map((r) => r.moku) : undefined,
+			picked: selectedMoku && mode.kind === "idle" && !selectedWaa ? { moku: selectedMoku, types: new Set(UNIT_ORDER.filter((t) => (picks[t] ?? 0) > 0)) } : undefined,
 			view,
 		}),
 	);
@@ -3813,7 +4051,7 @@ function settleOrders(): void {
 
 function landOrder(m: LandMove, i: number, editable: boolean): string {
 	const est = inKauwela() ? m.path.map((t) => estimateText(m.units.map((id) => game.units[id]).filter(Boolean), t, false)).join("") : "";
-	return `<li data-route="land:${i}"${fresh(`l:${m.units.join()}:${m.path.join()}`)}>${describeLandMove(m)}${removeButton(editable)("rm-land", `data-i="${i}"`, "Remove")}${est}</li>`;
+	return `<li data-route="land:${i}"${fresh(`l:${m.units.join()}:${m.path.join()}`)}>${m.rally ? `<span title="Made by a rally point">⚑</span> ` : ""}${describeLandMove(m)}${removeButton(editable)("rm-land", `data-i="${i}"`, "Remove")}${est}</li>`;
 }
 
 function voyageSteps(waaId: WaaId, actions: WaaAction[], editable: boolean): string {
@@ -4371,6 +4609,11 @@ document.getElementById("modal")!.addEventListener("change", (e) => {
 	handleAction(el.dataset.change, { ...el.dataset, value: el.value });
 });
 document.addEventListener("keydown", (e) => {
+	// Enter: a march stops where it's got to
+	if (e.key === "Enter" && mode.kind === "path" && mode.path.length && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement)) {
+		finishPath();
+		return draw();
+	}
 	if (e.key === "Escape") {
 		if (moving) {
 			moving = null;
@@ -4440,6 +4683,8 @@ if (cloud) {
 	load(s: GameState) { endPlayback(); game = upgradeState(s); kDrafts = {}; cDrafts = {}; hDrafts = {}; planner = pending().find((p) => !isBot(p)) ?? null; resetSelection(); draw(); },
 	setDraft(pid: PlayerId, o: KauwelaOrders) { (inKauwela() ? kDrafts : cDrafts)[pid] = o; planner = pid; draw(); },
 	setHiring(pid: PlayerId, o: HiringOrder) { hDrafts[pid] = o; planner = pid; draw(); },
+	get draft() { return draft(); },
+	get picks() { return picks; },
 	look(v: ViewBox) { Object.assign(view, v); draw(); }, // for the pictures in the rules
 	setRanking(pid: PlayerId, list: RegionId[]) { dDrafts[pid] = list.slice(); planner = pid; handover = null; draw(); },
 };

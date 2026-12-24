@@ -131,6 +131,7 @@ export function submitConsolidation(state: GameState, pid: PlayerId, orders: Kau
 	const next = clone(state);
 	if (next.phase.name !== "makahiki" || next.phase.step !== "consolidation") throw new Error("unreachable");
 	next.phase.submitted[pid] = structuredClone(orders);
+	if (orders.standing) next.players[pid].standing = structuredClone(orders.standing); // remembered for later rounds (rally points can change now too)
 	if (next.turnOrder.every((p) => p in (next.phase as { submitted: object }).submitted)) {
 		const frames: ReplayFrame[] = [];
 		log(next, `Round ${next.round}: consolidation`);
