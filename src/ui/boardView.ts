@@ -6,6 +6,7 @@ import { smooth } from "./seaPath";
 import background from "../data/background.json";
 import { IMPASSABLE, PLANET_LINKS, WRAP, WRAP_CORNERS, REGIONS, REGION_BY_ID, isPlanet, type Corner, moku as mokuRegion, type Region, type RegionId } from "../engine/board";
 import { UNIT_STATS, WAA_STATS, type UnitType, type WaaType } from "../engine/rules";
+import { aliiCommandText } from "../engine/kauwela";
 import type { GameState, Player, Unit, Waa, WaaId } from "../engine/types";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -374,7 +375,10 @@ function unitLayer(state: GameState, players: Map<number, Player>, opts: BoardVi
 			const x = r.label[0] - (inRow * (ICON_W + 3)) / 2 + col * (ICON_W + 3);
 			const y = r.label[1] - (rows * (ICON_H + 2)) / 2 + row * (ICON_H + 2) + 4;
 			const planned = key.startsWith("1:");
-			const icon = unitIcon(UNIT_ICON[type], players.get(owner)!.colour, x, y, ICON_W, ICON_H, group.length, `${UNIT_STATS[type].name} ×${group.length} (${players.get(owner)!.name})${planned ? " — planned to arrive" : ""}`);
+			const p = players.get(owner)!;
+			// the aliʻi: what its mana lets it do
+			const command = type === "alii" ? `\nMana ${p.mana}: ${aliiCommandText(p.mana)}` : "";
+			const icon = unitIcon(UNIT_ICON[type], p.colour, x, y, ICON_W, ICON_H, group.length, `${UNIT_STATS[type].name} ×${group.length} (${p.name})${planned ? " — planned to arrive" : ""}${command}`);
 			if (planned) icon.classList.add("planned");
 			else if (opts.picked?.moku === mokuId && opts.picked.types.has(type) && owner === opts.mine) icon.classList.add("picked");
 			if (opts.onUnitClick && !planned) {

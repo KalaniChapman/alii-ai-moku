@@ -414,3 +414,11 @@ svg.pointing .route:not(.hot), svg.pointing .route-shadow:not(.hot) { opacity: 0
 .units .unit { cursor: pointer; }
 .rally-flag { font-size: 13px; fill: #ffd54a; paint-order: stroke; stroke: rgba(0, 0, 0, 0.7); stroke-width: 2px; }
 .rally-keep { display: block; margin: 4px 0; font-size: 13px; }
+#command { display: none; position: fixed; top: 50%; left: calc((100vw - 332px) / 2); transform: translate(-50%, -50%); z-index: 6; }
+#command.open { display: block; }
+.cmd-box { width: min(420px, 80vw); padding: 16px 20px; background: rgba(23, 42, 61, 0.97); border: 1px solid #4a6c8c; border-top: 4px solid #ffd54a; border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); }
+.cmd-box.down { border-top-color: #e57373; }
+.cmd-box h3 { margin: 0 0 4px; font-size: 18px; }
+.cmd-box ul { margin: 10px 0; padding-left: 20px; }
+.cmd-box li { margin: 4px 0; }
+.cmd-box li b { color: #ffd54a; }

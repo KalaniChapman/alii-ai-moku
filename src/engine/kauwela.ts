@@ -41,6 +41,20 @@ export function aliiMoveCount(mana: number): number {
 }
 
 export const BASE_WAA_RANGE = 2;
+
+// What an aliʻi's mana lets it do in a Kauwela: land moves, attacks, and for waʻa going with
+// it, sea zones and actions
+export function aliiCommand(mana: number): { moves: number; attacks: number; range: number; actions: number } {
+	const moves = aliiMoveCount(mana);
+	return { moves, attacks: aliiAttackCount(mana), range: BASE_WAA_RANGE * moves, actions: WAA_ACTION_LIMIT + WAA_ACTIONS_PER_MOVE * (moves - 1) };
+}
+
+// The same, in words
+export function aliiCommandText(mana: number): string {
+	const c = aliiCommand(mana);
+	const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+	return `${n(c.moves, "land move")}, ${n(c.attacks, "attack")}; waʻa going with it: ${n(c.range, "sea zone")}, ${n(c.actions, "action")}`;
+}
 // Actions other than sailing (launch, beach, take aboard, put ashore, scuttle) per waʻa per Kauwela
 export const WAA_ACTION_LIMIT = 3;
 // Extra actions for each move level of the aliʻi, for waʻa in its fleet

@@ -32,9 +32,10 @@ export interface Temper {
 	koa: number; // of what it hires, the share in stronger units than pololū
 	guard: boolean; // whether it keeps its aliʻi with its troops, never left on its own
 	far: boolean; // whether it ships idle troops to a front too far to reach in one Kauwela, over several
+	gather: boolean; // whether a march takes along its units where it lands, or passes, as one force
 	scuttle: boolean; // whether it scuttles waʻa it can't fill when enemies could take them
 }
-export const TEMPER: Temper = { win: 0.5, aliiWin: 0.9, fear: 0.35, land: 10, kills: 1, sea: true, aliiSea: true, fleet: 4, koa: 0.15, guard: true, scuttle: true, far: true };
+export const TEMPER: Temper = { win: 0.5, aliiWin: 0.9, fear: 0.35, land: 10, kills: 1, sea: true, aliiSea: true, fleet: 4, koa: 0.15, guard: true, scuttle: true, far: true, gather: true };
 
 // Units an aliʻi should never be left with fewer of
 const GUARDS = 2;
@@ -479,6 +480,22 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 		if (!best) break;
 		const plan = best;
 		const ids = plan.units.map((u) => u.id);
+		const marching = ids.slice(); // and any gathered up on the way
+		// units of ours where a march on from a landing sets off, or that an aliʻi's march
+		// passes, go along with it as one force (one stays where enemies could come)
+		if (t.gather && plan.path.length) {
+			const ashore = plan.legs?.[plan.legs.length - 1]?.to;
+			const stops = [...(plan.waa && ashore ? [ashore] : []), ...(plan.waa || plan.units.some((u) => u.type === "alii") ? plan.path.slice(0, -1) : [])];
+			for (const m of stops) {
+				if (!owned.has(m) || v.enemies(m).length || m === plan.from) continue;
+				const there = (free.get(m) ?? []).filter((u) => u.type !== "alii" && !marching.includes(u.id)).sort((a, b) => rank(a.type) - rank(b.type));
+				const go = there.slice(v.dangers(m).length ? 1 : 0);
+				if (!go.length) continue;
+				marching.push(...go.map((u) => u.id));
+				free.set(m, minus(free.get(m)!, go));
+				byPlace.delete(m);
+			}
+		}
 		if (plan.waa) {
 			const acts: WaaAction[] = [];
 			let ashore = plan.from;
@@ -489,10 +506,10 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 				ashore = leg.to ?? null;
 			}
 			orders.waa[plan.waa.id] = acts;
-			if (plan.path.length) orders.land.push({ units: ids, path: plan.path, fromLanding: ashore! });
+			if (plan.path.length) orders.land.push({ units: marching, path: plan.path, fromLanding: ashore! });
 			used.add(plan.waa.id);
 			byPlace.delete(plan.waa.id);
-		} else orders.land.push({ units: ids, path: plan.path });
+		} else orders.land.push({ units: marching, path: plan.path });
 		for (const m of places(plan)) if (!owned.has(m)) taken.add(m);
 		if (plan.from) {
 			free.set(plan.from, minus(free.get(plan.from)!, plan.units));

@@ -5,7 +5,7 @@
 import { hasBeach, isPlanet, WRAP, WRAP_CORNERS, planetLink, type Corner, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
 import { submitForBot } from "./engine/online";
 import {
-	aliiMoveCount, BASE_WAA_RANGE, emptyOrders, inlandLimit, placeOfWaa, WAA_ACTION_LIMIT, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
+	aliiCommand, aliiCommandText, aliiMoveCount, BASE_WAA_RANGE, emptyOrders, inlandLimit, placeOfWaa, WAA_ACTION_LIMIT, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
 	waaActionLimit, withdrawKauwela,
 } from "./engine/kauwela";
 import {
@@ -886,9 +886,47 @@ function landMovable(mokuId: RegionId): Unit[] {
 function waaUnitPool(waaId: WaaId, op: "embark" | "land", mokuId: RegionId): Unit[] {
 	const after = navalPreview();
 	if (op === "land") return unitsOnWaa(after, waaId);
-	// units may march first and then go aboard: use the board with the land moves played out
-	const full = preview({ ...draft(), land: draft().land.filter((o) => !o.rally) }).state;
-	return unitsInMoku(full, mokuId).filter((u) => u.owner === planner);
+	// it goes aboard in the step its next action falls in (taking units aboard on a beach goes
+	// with the launch)
+	const w = game.waa[waaId];
+	return embarkPool(mokuId, w ? waaSteps(w.position, draft().waa[waaId] ?? []).steps.filter((g) => g.some((a) => a.type !== "embark")).length : 0, waaId);
+}
+
+// The player's units in a moku when a waʻa takes them aboard in step `step` (counting from 0).
+// Each step the waʻa act first, then every land move goes one moku, so those marching in have
+// to have got there in an earlier step; those still to march on from there can't go aboard.
+// (Moves to a rally point don't count: units in them are free to be given other orders.) Units
+// other waʻa take aboard, or this one already has (`own`: its orders before this), aren't there.
+function embarkPool(mokuId: RegionId, step: number, waaId: WaaId, own = draft().waa[waaId] ?? []): Unit[] {
+	const land = draft().land.filter((o) => !o.rally);
+	const before = land.map((m) => ({ ...m, path: m.path.slice(0, step) })).filter((m) => m.path.length);
+	const waa = { ...Object.fromEntries(Object.entries(draft().waa).filter(([id]) => id !== waaId)), ...(own.length ? { [waaId]: own } : {}) };
+	const at = preview({ ...draft(), waa, land: before }).state;
+	const marching = new Set(land.filter((m) => m.path.length > step).flatMap((m) => m.units));
+	return unitsInMoku(at, mokuId).filter((u) => u.owner === planner && !marching.has(u.id));
+}
+
+// After orders are taken back: units that won't be there to go aboard any more come out of
+// the waʻa orders that took them aboard (and orders with no one left go)
+function pruneEmbarks(): void {
+	const d = draft();
+	for (const [id, acts] of Object.entries(d.waa)) {
+		const w = game.waa[id];
+		if (!w) continue;
+		const out: WaaAction[] = [];
+		for (const a of acts) {
+			if (a.type !== "embark") {
+				out.push(a);
+				continue;
+			}
+			const step = waaSteps(w.position, out).steps.filter((g) => g.some((x) => x.type !== "embark")).length;
+			const there = new Set(embarkPool(a.moku, step, id, out).map((u) => u.id));
+			const units = a.units.filter((u) => there.has(u));
+			if (units.length) out.push({ ...a, units });
+		}
+		d.waa[id] = out;
+		if (!out.length) delete d.waa[id];
+	}
 }
 
 // Every unit in a pool picked, as many as there's room for, the strongest first
@@ -1764,10 +1802,11 @@ function finishPath(): void {
 	releaseRally(mode.units);
 	draft().land.push({ units: mode.units, path: mode.path, ...(mode.fromLanding ? { fromLanding: mode.from } : {}) });
 	// the window stays open where the order was given, for more
-	const { from, fromLanding, waa } = mode;
+	const { from, fromLanding } = mode;
 	resetSelection();
-	if (waa) selectedWaa = waa;
-	else if (!fromLanding) {
+	// a march on from a landing is the end of that voyage's orders: the window closes, and the
+	// march shows on the map and in the list
+	if (!fromLanding) {
 		// any still there are picked, ready for the next
 		selectedMoku = from;
 		picks = allPicked(landMovable(from));
@@ -2584,6 +2623,14 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "si-open":
 			signInOpen = true;
 			break;
+		case "command-ok":
+			commandSeen.add(commandKey());
+			try {
+				localStorage.setItem(COMMAND_KEY, JSON.stringify([...commandSeen].slice(-200)));
+			} catch {
+				// private browsing: shown again after a reload
+			}
+			break;
 		case "units-ref":
 			unitsOpen = !unitsOpen;
 			try {
@@ -2928,6 +2975,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 			break;
 		case "rm-land":
 			draft().land.splice(Number(data.i), 1);
+			pruneEmbarks();
 			break;
 		case "rm-waa-action": {
 			const list = draft().waa[data.waa!];
@@ -3694,6 +3742,7 @@ function draw(): void {
 		drawMenu();
 		drawCaption();
 		drawUnitsRef();
+		drawCommand();
 		document.getElementById("side")!.innerHTML = sidebar();
 		drawWindow();
 		settleOrders();
@@ -3706,6 +3755,46 @@ function draw(): void {
 		resetSelection();
 		confirming = false;
 		document.getElementById("side")!.innerHTML = `<div class="errors"><p><b>Something went wrong drawing this panel.</b> The selection was cleared; your orders are kept. Please tell Claude: ${esc(String(e))} (seed ${seed}, round ${game.round})</p></div>` + sidebar();
+	}
+}
+
+// ---------- the aliʻi's command, when the Makahiki changes it ----------
+// When a player's mana crosses a level that changes what the aliʻi can do (land moves,
+// attacks, how far waʻa with it sail and how much they do), a notice in the middle of the map
+// says so as their hiring opens, once.
+
+const COMMAND_KEY = "alii-ai-moku:command-seen";
+const commandSeen = (() => {
+	try {
+		return new Set<string>(JSON.parse(localStorage.getItem(COMMAND_KEY) ?? "[]"));
+	} catch {
+		return new Set<string>();
+	}
+})();
+const commandKey = () => `${online?.id ?? seed}:${game.round}:${planner}`;
+
+function commandNews(): string {
+	if (planner === null || !inHiring() || menuOpen || playback || recap || handover !== null || confirming || commandSeen.has(commandKey())) return "";
+	const r = game.makahiki?.reports[planner];
+	if (!r) return "";
+	const [a, b] = [aliiCommand(r.before), aliiCommand(r.after)];
+	if (a.moves === b.moves && a.attacks === b.attacks) return "";
+	const up = b.moves + b.attacks > a.moves + a.attacks;
+	const row = (what: string, x: number, y: number) => (x === y ? "" : `<li>${what}: <b>${x} → ${y}</b></li>`);
+	return `<div class="cmd-box ${up ? "up" : "down"}"><h3>${r.newAlii ? "A new aliʻi starts again at mana 0" : up ? "Your aliʻi's command grows" : "Your aliʻi's command shrinks"}</h3>
+		<p class="stat">${esc(game.players[planner].name)} · mana ${r.before} → ${r.after}</p>
+		<ul>${row("Land moves", a.moves, b.moves)}${row("Attacks", a.attacks, b.attacks)}${row("Sea zones for waʻa going with the aliʻi", a.range, b.range)}${row("Actions for those waʻa", a.actions, b.actions)}</ul>
+		<p class="hint">Units marching with the aliʻi, and waʻa sailing with it, share these. Point at the aliʻi on the map, or see the units table, any time.</p>
+		<div class="buttons"><button class="primary" data-act="command-ok">OK</button></div></div>`;
+}
+
+function drawCommand(): void {
+	const el = document.getElementById("command")!;
+	const html = commandNews();
+	el.classList.toggle("open", html !== "");
+	if (el.dataset.html !== html) {
+		el.innerHTML = html;
+		el.dataset.html = html;
 	}
 }
 
@@ -3740,7 +3829,7 @@ function unitsRef(): string {
 		<td class="ur-missile">${missile}</td><td>${melee}</td><td class="ur-sea">${sea}</td></tr>`).join("");
 	return `<div class="ur-head"><b>Units</b><span><a href="rules.html#units" target="_blank" rel="noopener">rules table</a> <button class="link" data-act="units-ref" aria-expanded="true" aria-label="Fold the units table">▴</button></span></div>
 		<table><thead><tr><th></th><th></th><th>missile</th><th>melee</th><th>sea</th></tr></thead><tbody>${body}</tbody></table>
-		<p class="ur-foot">d12: roll the number or higher to hit</p>`;
+		<p class="ur-foot">d12: roll the number or higher to hit</p>${planner !== null && !inDraft() ? `<p class="ur-foot">${esc(game.players[planner].name)}'s aliʻi, mana ${game.players[planner].mana}: ${aliiCommandText(game.players[planner].mana)}</p>` : ""}`;
 }
 
 function drawUnitsRef(): void {
@@ -4619,6 +4708,7 @@ document.getElementById("modal")!.addEventListener("toggle", (e) => {
 }, true);
 document.getElementById("menu")!.addEventListener("click", onClick);
 document.getElementById("units-ref")!.addEventListener("click", onClick);
+document.getElementById("command")!.addEventListener("click", onClick);
 document.getElementById("modal")!.addEventListener("input", (e) => {
 	const el = e.target as HTMLInputElement;
 	if (el.id === "si-email") signIn.email = el.value;
