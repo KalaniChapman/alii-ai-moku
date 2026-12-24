@@ -121,7 +121,7 @@ let stack: { ids: WaaId[]; picks: typeof picks; from: RegionId | null } | null =
 let picks: Partial<Record<UnitType, number>> = {};
 let mode:
 	| { kind: "idle" }
-	| { kind: "path"; units: UnitId[]; from: RegionId; path: RegionId[]; limit: number; fromLanding?: boolean; waa?: WaaId }
+	| { kind: "path"; units: UnitId[]; from: RegionId; path: RegionId[]; limit: number; fromLanding?: boolean; waa?: WaaId; joinBase?: UnitId[] }
 	| { kind: "waaShore"; waa: WaaId; moku: RegionId } // at sea, a shore chosen: beach, land some, or take some aboard?
 	| { kind: "waaUnits"; waa: WaaId; op: "embark" | "land"; moku: RegionId }
 	| { kind: "place"; what: "unit"; type: UnitType }
@@ -1130,6 +1130,7 @@ function onRegionClick(id: RegionId): void {
 		if (!targetsForMode().has(id)) return;
 		mode.path.push(id);
 		if (mode.path.length >= mode.limit) finishPath();
+		else joinHere();
 		return draw();
 	}
 	if (pickedHere().length && targetsForMode().has(id)) {
@@ -1138,6 +1139,7 @@ function onRegionClick(id: RegionId): void {
 		if (path) {
 			path.path.push(id);
 			if (path.path.length >= path.limit) finishPath();
+			else joinHere();
 		}
 		return draw();
 	}
@@ -1602,11 +1604,9 @@ function pathBody(m: Extract<typeof mode, { kind: "path" }>): string {
 	const left = m.limit - m.path.length;
 	let html = `<p>${tally(m.units.map((id) => game.units[id]))}</p><p class="ow-route">${[m.from, ...m.path].map((x) => moku(x).name).join(" → ")}</p>`;
 	const here = m.path[m.path.length - 1];
-	// an aliʻi gathers up units on its way
-	if (!m.fromLanding && here && left > 0 && m.units.some((id) => game.units[id]?.type === "alii")) {
-		const pool = landMovable(here).filter((u) => !m.units.includes(u.id));
-		if (pool.length) html += `<h4>Gather units in ${moku(here).name}?</h4>${transfer(pool, "Staying", "Joining", 99)}<button data-act="path-join" ${pickedUnits(pool).length ? "" : "disabled"}>Add to the march</button>`;
-	}
+	// those of the player's where it's got to go on with it, unless left behind
+	const pool = joiners(m);
+	if (pool.length) html += `<h4>Your units in ${moku(here ?? m.from).name}</h4>${transfer(pool, "Staying", "Joining the march", 99)}`;
 	html += `<h4>${m.path.length ? "March on to" : "March to"} <span class="stat">(${left} move${left === 1 ? "" : "s"} left)</span></h4><div class="chips">${chips("go", [...targetsForMode()])}</div>`;
 	if (m.fromLanding) html += `<p class="hint">Marching into enemy-held moku needs attacks to spare: the landing used one if it was opposed.</p>`;
 	return html + `<div class="buttons">${m.path.length ? `<button data-act="path-done">Stop at ${moku(here).name}</button>` : ""}<button data-act="cancel">Back</button></div>`;
@@ -1734,6 +1734,29 @@ function startPath(): { path: RegionId[]; limit: number } | null {
 	const m = { kind: "path" as const, units, from: selectedMoku, path: [] as RegionId[], limit };
 	mode = m;
 	return m;
+}
+
+// A march that can go on from where it's got to takes the player's units there along with it
+// (an aliʻi gathers up those it passes; after a landing, those already where it lands). They
+// show as joining in the window, where any can be left behind.
+function joiners(m: Extract<typeof mode, { kind: "path" }>): Unit[] {
+	const here = m.path[m.path.length - 1] ?? (m.fromLanding ? m.from : undefined);
+	if (!here || m.path.length >= m.limit || !(m.fromLanding || m.units.some((id) => game.units[id]?.type === "alii"))) return [];
+	return landMovable(here).filter((u) => !(m.joinBase ?? m.units).includes(u.id));
+}
+
+function joinHere(): void {
+	if (mode.kind !== "path") return;
+	mode.joinBase = mode.units.slice();
+	const pool = joiners(mode);
+	picks = allPicked(pool);
+	mode.units = [...mode.joinBase, ...pickedUnits(pool)];
+}
+
+// The units picked to join changed: the march is those it had, and them
+function rejoinPicked(): void {
+	if (mode.kind !== "path" || !mode.joinBase) return;
+	mode.units = [...mode.joinBase, ...pickedUnits(joiners(mode))];
 }
 
 function finishPath(): void {
@@ -2720,10 +2743,12 @@ function handleAction(act: string, data: DOMStringMap): void {
 			const t = data.type as UnitType;
 			const max = Number(data.max);
 			picks[t] = Math.max(0, Math.min(max, (picks[t] ?? 0) + Number(data.delta)));
+			rejoinPicked();
 			break;
 		}
 		case "pick-none":
 			picks = {};
+			rejoinPicked();
 			break;
 		case "pick-all": {
 			// as many as fit, the strongest first
@@ -2735,6 +2760,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 				if (n) picks[t] = n;
 				room -= n;
 			}
+			rejoinPicked();
 			break;
 		}
 		case "path-join": {
@@ -2891,6 +2917,7 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "inland": {
 			const units = data.units!.split(",");
 			mode = { kind: "path", units, from: data.moku!, path: [], limit: inlandLimit(game, units.map((id) => game.units[id]).filter(Boolean)), fromLanding: true, ...(selectedWaa ? { waa: selectedWaa } : {}) };
+			joinHere(); // units already there march on with them
 			if (!windowStart) openWindow();
 			selectedMoku = null;
 			selectedWaa = null;

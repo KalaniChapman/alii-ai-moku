@@ -310,6 +310,20 @@ describe("waʻa", () => {
 			expect(off.units[ids[0]].location).toEqual({ at: "waa", waa: w.id });
 			expect(off.units[ids[1]].location).toEqual({ at: "moku", moku: "waianae" });
 		});
+		it("and units already where they land march on with them", () => {
+			const { s, w, ids } = setup(0);
+			s.owner["waialua"] = null;
+			const here = [addUnit(s, "pololu", 0, { at: "moku", moku: "waianae" }).id, addUnit(s, "pololu", 0, { at: "moku", moku: "waianae" }).id];
+			const left = addUnit(s, "pololu", 0, { at: "moku", moku: "waianae" }).id;
+			const on = submitAll(s, { 0: { waa: { [w.id]: [beach] }, land: [{ units: [...ids, ...here], path: ["waialua"], fromLanding: "waianae" }] } });
+			for (const id of [...ids, ...here]) expect(on.units[id].location).toEqual({ at: "moku", moku: "waialua" });
+			expect(on.units[left].location).toEqual({ at: "moku", moku: "waianae" }); // the one left behind
+			// but not a unit already given a march of its own, nor one off the route
+			expect(previewOrders(s, 0, { waa: { [w.id]: [beach] }, land: [{ units: [here[0]], path: ["ewa"] }, { units: [...ids, here[0]], path: ["waialua"], fromLanding: "waianae" }] }).errors.length).toBeGreaterThan(0);
+			const away = addUnit(s, "pololu", 0, { at: "moku", moku: "ewa" }).id;
+			s.owner["ewa"] = 0;
+			expect(previewOrders(s, 0, { waa: { [w.id]: [beach] }, land: [{ units: [...ids, away], path: ["waialua"], fromLanding: "waianae" }] }).errors.length).toBeGreaterThan(0);
+		});
 		it("units told to board a waʻa that never launches stay ashore", () => {
 			const { s, w, ids } = setup(0);
 			const t = submitAll(s, { 0: { waa: { [w.id]: [beach, { type: "embark", moku: "waianae", units: ids }] }, land: [] } });

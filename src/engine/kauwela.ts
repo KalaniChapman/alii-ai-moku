@@ -484,11 +484,19 @@ export function inlandLimit(state: GameState, units: Unit[]): number {
 	return alii ? aliiMoveCount(state.players[alii.owner].mana) : 1;
 }
 
-// Check a march after a landing. The units are aboard a waʻa when the Kauwela starts.
-function checkInland(state: GameState, pid: PlayerId, move: LandMove, ctx: Ctx): void {
+// Check a march after a landing. The units landing are aboard a waʻa when the Kauwela starts;
+// units of the player's already in the moku where they land, or in moku on the way, join them.
+function checkInland(state: GameState, pid: PlayerId, move: LandMove, ctx: Ctx, used: Set<UnitId>): void {
 	const label = "Marching on after landing";
 	const units = move.units.map((id) => state.units[id]);
 	for (const u of units) if (!u || u.owner !== pid) return fail(ctx, state, "a march includes a unit that isn't yours", label);
+	const route = new Set([move.fromLanding!, ...move.path.slice(0, -1)]);
+	for (const u of units) {
+		if (used.has(u.id)) return fail(ctx, state, "a unit is given two land moves", label);
+		used.add(u.id);
+		// (checked after the first naval step: the force may already be ashore somewhere)
+		if (u.location.at === "moku" && !route.has(u.location.moku) && !ctx.cameBySea.has(u.id)) return fail(ctx, state, "units joining a march after a landing must be in a moku on its way", label);
+	}
 	const limit = inlandLimit(state, units);
 	if (move.path.length > limit) return fail(ctx, state, `the force has ${limit} land move${limit > 1 ? "s" : ""}; the march is ${move.path.length} moku`, label);
 	let at = move.fromLanding!;
@@ -530,10 +538,11 @@ function doInlandStep(state: GameState, pid: PlayerId, move: LandMove, ctx: Ctx,
 	const k = ctx.inland.get(move) ?? 0;
 	if (k >= move.path.length) return;
 	const here = k === 0 ? move.fromLanding! : move.path[k - 1];
+	// those already there join the force that landed, once it's ashore
 	const units = move.units
 		.map((id) => state.units[id])
-		.filter((u) => u && u.location.at === "moku" && u.location.moku === here && (k > 0 || ctx.cameBySea.has(u.id)));
-	if (!units.length) return; // not ashore yet (or the landing failed)
+		.filter((u) => u && u.location.at === "moku" && u.location.moku === here);
+	if (!units.length || (k === 0 && !units.some((u) => ctx.cameBySea.has(u.id)))) return; // not ashore yet (or the landing failed)
 	ctx.inland.set(move, k + 1);
 	const alii = units.find((u) => u.type === "alii");
 	const allowance = alii
@@ -547,7 +556,7 @@ function checkLandMove(state: GameState, pid: PlayerId, move: LandMove, ctx: Ctx
 	const label = "Land move";
 	if (move.units.length === 0) return fail(ctx, state, "a land move has no units", label);
 	if (move.path.length === 0) return fail(ctx, state, "a land move has no destination", label);
-	if (move.fromLanding) return checkInland(state, pid, move, ctx);
+	if (move.fromLanding) return checkInland(state, pid, move, ctx, used);
 	const start = startOf(state, move);
 	const withAlii = move.units.some((id) => state.units[id]?.type === "alii");
 	// an aliʻi gathers up units it passes on the way; they then share its moves and attacks
