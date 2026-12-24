@@ -183,3 +183,29 @@ describe("the computer looks after its aliʻi and its waʻa", () => {
 		expect(scuttled({ ...TEMPER, scuttle: false })).toBe(0);
 	});
 });
+
+describe("the computer uses troops with nothing to do", () => {
+	// Kauaʻi and Niʻihau all its own and quiet; a fight on Maui, too far to reach in one Kauwela
+	const quiet = () => {
+		const s = createGame(["A", "B"], 1);
+		s.round = 4;
+		s.phase = { name: "kauwela", submitted: {} };
+		for (const m of ["niihau", "hanalei", "kawaihau", "lihue", "koloa", "waimea", "hana", "koolau-maui"]) s.owner[m] = 0;
+		for (const m of ["kaupo", "honuaula", "hamakua-maui", "wailuku", "lahaina"]) s.owner[m] = 1;
+		addUnit(s, "alii", 0, { at: "moku", moku: "hana" });
+		for (let i = 0; i < 3; i++) addUnit(s, "pololu", 0, { at: "moku", moku: "hana" });
+		addUnit(s, "pololu", 0, { at: "moku", moku: "koolau-maui" });
+		for (let i = 0; i < 8; i++) addUnit(s, "koa", 0, { at: "moku", moku: "waimea" });
+		addWaa(s, "waa", 0, { state: "beached", moku: "waimea", sea: moku("waimea").beaches[0].sea });
+		addUnit(s, "alii", 1, { at: "moku", moku: "wailuku" });
+		for (let i = 0; i < 4; i++) addUnit(s, "pololu", 1, { at: "moku", moku: "kaupo" });
+		return s;
+	};
+	const sails = (orders: ReturnType<typeof strategistKauwela>) => Object.values(orders.waa).some((a) => a.some((x) => x.type === "embark") && a.some((x) => x.type === "move"));
+
+	it("ships them towards a fight across the islands, a stretch at a time", () => {
+		const s = quiet();
+		expect(sails(strategistKauwela(s, 0))).toBe(true);
+		expect(sails(strategistKauwela(s, 0, { ...TEMPER, far: false }))).toBe(false); // as it was: they wait
+	});
+});

@@ -31,9 +31,10 @@ export interface Temper {
 	fleet: number; // how many waʻa's worth of troops it will carry from one place
 	koa: number; // of what it hires, the share in stronger units than pololū
 	guard: boolean; // whether it keeps its aliʻi with its troops, never left on its own
+	far: boolean; // whether it ships idle troops to a front too far to reach in one Kauwela, over several
 	scuttle: boolean; // whether it scuttles waʻa it can't fill when enemies could take them
 }
-export const TEMPER: Temper = { win: 0.5, aliiWin: 0.9, fear: 0.35, land: 10, kills: 1, sea: true, aliiSea: true, fleet: 4, koa: 0.15, guard: true, scuttle: true };
+export const TEMPER: Temper = { win: 0.5, aliiWin: 0.9, fear: 0.35, land: 10, kills: 1, sea: true, aliiSea: true, fleet: 4, koa: 0.15, guard: true, scuttle: true, far: true };
 
 // Units an aliʻi should never be left with fewer of
 const GUARDS = 2;
@@ -168,12 +169,13 @@ interface Plan {
 	to: RegionId;
 }
 
-// One landing: the sea zones sailed through, then the moku the waʻa beaches at
+// One landing: the sea zones sailed through, then the moku the waʻa beaches at (none: it
+// stays at sea, on its way somewhere further)
 interface Leg {
 	sail: RegionId[];
-	to: RegionId;
+	to?: RegionId;
 }
-const places = (p: Plan): RegionId[] => [...(p.legs ?? []).map((l) => l.to), ...p.path, p.to];
+const places = (p: Plan): RegionId[] => [...(p.legs ?? []).flatMap((l) => (l.to ? [l.to] : [])), ...p.path, p.to];
 
 // A few sensible sizes of force to send from one place: one scout, the pick of the units, all of them
 function forces(units: Unit[], cap = Infinity): Unit[][] {
@@ -392,7 +394,7 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 			// follow up only the most promising, to stay quick
 			for (const x of next.sort((a, b) => b.score - a.score).slice(0, legs.length ? 2 : 4)) {
 				const all = [...legs, x.leg];
-				if (alii) march(x.leg.to, x.left, x.after, x.chance, x.fights, (path, score) => {
+				if (alii) march(x.leg.to!, x.left, x.after, x.chance, x.fights, (path, score) => {
 					if (!path.some((m) => all.some((l) => l.to === m))) found({ score: score - cost, units: f, from: at, path, waa: w, legs: all, to: path[path.length - 1] });
 				});
 				if (all.length < mostLegs) go(x.zone, true, all, sailed + x.leg.sail.length, x.left, x.after, x.chance, x.fights);
@@ -426,9 +428,45 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 					}
 				}
 			}
+			if (t.far && (!at || settled.has(at))) farShipping(w, at, f, led, cost, out);
 			voyages(w, at, f, cost, (plan) => out.push(plan));
 		}
 		return out;
+	};
+
+	// Troops with nothing to do where they are, and a front too far to reach this Kauwela: the
+	// first stretch of the way there, to a beach of ours along it, or else out at sea where no
+	// enemy is likely to catch them. The rest of the way follows in later rounds.
+	const farShipping = (w: Waa, at: RegionId | null, f: Unit[], led: boolean, cost: number, out: Plan[]) => {
+		const range = BASE_WAA_RANGE * (led ? moves : 1);
+		const ways = reach(v, w.position.sea, !!at, f.length, 30);
+		const force = punch(countsOf(f));
+		for (const r of MOKU) {
+			if (!owned.has(r.id) || settled.has(r.id) || v.enemies(r.id).length) continue;
+			let way: RegionId[] | null = null;
+			for (const b of r.beaches) {
+				const p = ways.get(b.sea);
+				if (p && (!way || p.length < way.length)) way = p;
+			}
+			if (!way || way.length <= range) continue; // near enough to go straight there
+			const gain = joinGain(v, r.id, free.get(r.id) ?? [], f, taken);
+			if (gain <= 0) continue;
+			const turns = Math.ceil(way.length / range);
+			const first = way.slice(0, range);
+			const value = gain * 0.75 ** (turns - 1) + f.length * 0.15 - cost - first.length * 0.3 - 1;
+			// the furthest beach of ours on the way, where they'd be safe
+			let leg: Leg | null = null;
+			for (let i = first.length; i >= 1 && !leg; i--) {
+				const stop = MOKU.find((m) => m.id !== at && owned.has(m.id) && hasBeach(m.id, first[i - 1]) && !v.enemies(m.id).length && v.keeps(m.id, punch(countsOf([...(free.get(m.id) ?? []), ...f]))) >= (led ? 0.85 : 0.6));
+				if (stop) leg = { sail: first.slice(0, i), to: stop.id };
+			}
+			// or out at sea, if nothing could catch them there
+			const risk = seaRisk(v, leg ? leg.sail : first, force) * 30 * (led ? 2 : 1);
+			if (!leg && risk <= 3) leg = { sail: first };
+			if (!leg) continue;
+			const score = value - risk;
+			if (score > 0.5) out.push({ score, units: f, from: at, path: [], waa: w, legs: [leg], to: leg.to ?? r.id });
+		}
 	};
 
 	// the best thing to do, then the next best with the units that are left
@@ -447,8 +485,8 @@ export function strategistKauwela(state: GameState, pid: PlayerId, t: Temper = T
 			for (const leg of plan.legs!) {
 				if (ashore) acts.push({ type: "embark", moku: ashore, units: ids }, { type: "launch" });
 				for (const z of leg.sail) acts.push({ type: "move", to: z });
-				acts.push({ type: "beach", moku: leg.to });
-				ashore = leg.to;
+				if (leg.to) acts.push({ type: "beach", moku: leg.to });
+				ashore = leg.to ?? null;
 			}
 			orders.waa[plan.waa.id] = acts;
 			if (plan.path.length) orders.land.push({ units: ids, path: plan.path, fromLanding: ashore! });

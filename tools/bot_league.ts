@@ -4,6 +4,7 @@
 //	npx esbuild tools/bot_league.ts --bundle --platform=node --format=esm --outfile=/tmp/league.mjs
 //	node /tmp/league.mjs games=40 players=4 a=new b=simple
 //	node /tmp/league.mjs a=new b=new,fear:0.3,koa:0.6      (the same bot with other settings)
+import { landNeighbours, MOKU } from "../src/engine/board";
 import { botConsolidation, botDraft, botHiring, botKauwela, botSetup } from "../src/engine/bot";
 import { pendingPlayers, submitOrder, type AnyOrder } from "../src/engine/online";
 import { emptyOrders } from "../src/engine/kauwela";
@@ -41,7 +42,7 @@ function order(s: GameState, p: PlayerId, e: (typeof side)[0], rng: { state: num
 	return simple ? botKauwela(s, p) : strategistKauwela(s, p, e.t);
 }
 
-const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0, sailed: 0, landings: 0, aliiLost: 0, scuttled: 0, lonely: 0, waaLost: 0 }));
+const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0, sailed: 0, landings: 0, aliiLost: 0, scuttled: 0, lonely: 0, waaLost: 0, idle: 0, troops: 0 }));
 let finished = 0;
 let kahiki = 0; // waʻa sent through Kaʻapuni Honua Channel (Planet Hawaiʻi)
 let length = 0;
@@ -68,6 +69,20 @@ for (let g = 0; g < games; g++) {
 			}
 		}
 		if (s.phase.name === "kauwela" || (s.phase.name === "makahiki" && s.phase.step === "consolidation")) for (const acts of Object.values((o as KauwelaOrders).waa ?? {})) if (acts.some((x) => x.type === "scuttle")) tally[seat(p)].scuttled++;
+		if (s.phase.name === "kauwela") {
+			// troops on land of theirs with no border, past one a moku: doing nothing
+			const owned = new Set(MOKU.filter((m) => s.owner[m.id] === p).map((m) => m.id));
+			const behind = (m: string) => owned.has(m) && !landNeighbours(m).some((n) => !owned.has(n));
+			const seen = new Set<string>();
+			for (const u of Object.values(s.units)) {
+				if (u.owner !== p || u.location.at !== "moku") continue;
+				tally[seat(p)].troops++;
+				if (!behind(u.location.moku)) continue;
+				// a whole piece of land with no border: everything past one a moku is idle
+				if (seen.has(u.location.moku)) tally[seat(p)].idle++;
+				else seen.add(u.location.moku);
+			}
+		}
 		const r = submitOrder(s, p, o);
 		if (r.ok) {
 			const was = s;
@@ -102,6 +117,6 @@ for (let g = 0; g < games; g++) {
 }
 if (args.planet) console.log(`waʻa sent through Kaʻapuni Honua Channel: ${kahiki}`);
 console.log(`${games} games of ${players}: ${finished} won within ${rounds} rounds, ${(length / games).toFixed(1)} rounds each`);
-side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}  aliʻi sailed ${tally[i].sailed} (${tally[i].landings} landings), fell ${tally[i].aliiLost}, aliʻi nearly alone ${tally[i].lonely}, waʻa scuttled ${tally[i].scuttled}, waʻa lost to capture ${tally[i].waaLost}`));
+side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}  aliʻi sailed ${tally[i].sailed} (${tally[i].landings} landings), fell ${tally[i].aliiLost}, aliʻi nearly alone ${tally[i].lonely}, waʻa scuttled ${tally[i].scuttled}, waʻa lost to capture ${tally[i].waaLost}, idle ${((100 * tally[i].idle) / Math.max(1, tally[i].troops)).toFixed(0)}% of troops`));
 if (args.time) for (const [k, v] of Object.entries(time)) console.log(`  ${k.padEnd(40)} mean ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1)} ms  worst ${Math.max(...v).toFixed(0)} ms`);
 if (bad.length) console.log(`${bad.length} illegal orders, e.g. ${bad.slice(0, 5).join("\n  ")}`);
