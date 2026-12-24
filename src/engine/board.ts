@@ -72,44 +72,47 @@ export function sea(id: RegionId): SeaRegion {
 	return r;
 }
 
-// Planet Hawaiʻi: the sea wraps round the world from one end of the chain to the other, through
-// Kahiki Channel. It's drawn as an inset in the open sea at the lower left. Each link joins one
-// sea zone at an outer edge of the board to a door on the channel's border; `out` and `doorOut`
-// are the ways they point (for the arrows on the map). In other games the channel isn't there.
-export type Direction = "up" | "down" | "left" | "right";
-export const KAHIKI: RegionId = "kahiki-channel";
+// Planet Hawaiʻi: the sea wraps round the world through Kaʻapuni Honua Channel. It's one sea
+// zone, drawn in two corners of the board: north-west of Kauaʻi, beside K1 and N1, and
+// south-east of Hawaiʻi, beside H2 and H3. Waʻa in it are drawn in both corners. In other games
+// it isn't there.
+export const WRAP: RegionId = "kaapuni-honua";
+export type Corner = "nw" | "se";
 export interface PlanetLink {
 	zone: RegionId;
-	edge: [number, number];
-	out: Direction;
-	door: [number, number];
-	doorOut: Direction;
+	corner: Corner; // the corner of the channel beside it
+	gate: [number, number]; // the middle of their border
 }
 export const PLANET_LINKS: PlanetLink[] = [
-	{ zone: "k1", edge: [222, -13.8], out: "up", door: [130, 820], doorOut: "up" },
-	{ zone: "n1", edge: [-6.4, 138], out: "left", door: [40, 900], doorOut: "left" },
-	{ zone: "h2", edge: [1655.2, 850], out: "right", door: [380, 900], doorOut: "right" },
-	{ zone: "h3", edge: [1388, 1106.2], out: "down", door: [290, 1060], doorOut: "down" },
+	{ zone: "k1", corner: "nw", gate: [122.7, 2.6] },
+	{ zone: "n1", corner: "nw", gate: [43, 53.3] },
+	{ zone: "h2", corner: "se", gate: [1608.2, 944.9] },
+	{ zone: "h3", corner: "se", gate: [1495.4, 1041.9] },
 ];
+// Each corner: where its name goes, where waʻa are drawn, and the board's corner point (for its arrow)
+export const WRAP_CORNERS: Record<Corner, { label: [number, number]; waa: [number, number]; tip: [number, number] }> = {
+	nw: { label: [62, -3], waa: [30, 24], tip: [-6.7, -13.8] },
+	se: { label: [1590, 1042], waa: [1596, 1074], tip: [1655.4, 1106.2] },
+};
 
-const kahikiRegion: SeaRegion = {
-	id: KAHIKI,
-	name: "Kahiki Channel",
+const wrapRegion: SeaRegion = {
+	id: WRAP,
+	name: "Kaʻapuni Honua Channel",
 	kind: "sea",
 	channel: true,
 	adjacent: [],
-	path: "M 60 820 L 360 820 L 380 840 L 380 1040 L 360 1060 L 60 1060 L 40 1040 L 40 840 Z",
-	label: [210, 925],
+	path: "M -6.7 -13.8 L 153.4 -13.8 L 92.1 18.9 L -6 87.8 Z M 1655.4 912.2 L 1655.4 1106.2 L 1429.7 1106.2 L 1561 977.5 Z",
+	label: WRAP_CORNERS.nw.label,
 	gates: {},
 };
-REGIONS.push(kahikiRegion);
-REGION_BY_ID[KAHIKI] = kahikiRegion;
-SEAS.push(kahikiRegion);
+REGIONS.push(wrapRegion);
+REGION_BY_ID[WRAP] = wrapRegion;
+SEAS.push(wrapRegion);
 
-// The link between a sea zone and Kahiki Channel, if these two are linked
+// The link between a sea zone and Kaʻapuni Honua Channel, if these two are linked
 export function planetLink(a: RegionId, b: RegionId): PlanetLink | null {
-	if (a === KAHIKI) return PLANET_LINKS.find((l) => l.zone === b) ?? null;
-	if (b === KAHIKI) return PLANET_LINKS.find((l) => l.zone === a) ?? null;
+	if (a === WRAP) return PLANET_LINKS.find((l) => l.zone === b) ?? null;
+	if (b === WRAP) return PLANET_LINKS.find((l) => l.zone === a) ?? null;
 	return null;
 }
 
@@ -118,11 +121,11 @@ export function isPlanet(state: { options?: { planet?: boolean } }): boolean {
 	return state.options?.planet === true;
 }
 
-// Every region next to this one. On Planet Hawaiʻi, Kahiki Channel joins four sea zones.
+// Every region next to this one. On Planet Hawaiʻi, Kaʻapuni Honua Channel joins four sea zones.
 export function neighbours(id: RegionId, planet: boolean): RegionId[] {
-	if (id === KAHIKI) return planet ? PLANET_LINKS.map((l) => l.zone) : [];
+	if (id === WRAP) return planet ? PLANET_LINKS.map((l) => l.zone) : [];
 	const out = region(id).adjacent;
-	return planet && PLANET_LINKS.some((l) => l.zone === id) ? [...out, KAHIKI] : out;
+	return planet && PLANET_LINKS.some((l) => l.zone === id) ? [...out, WRAP] : out;
 }
 
 export function isAdjacent(a: RegionId, b: RegionId, planet: boolean): boolean {

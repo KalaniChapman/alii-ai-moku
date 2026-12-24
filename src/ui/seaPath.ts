@@ -52,12 +52,13 @@ function inside(poly: Point[], x: number, y: number): boolean {
 let made: Grid | null = null;
 function grid(): Grid {
 	if (made) return made;
-	const shapes = REGIONS.map((r, i) => {
-		const poly = polygon(r.path);
+	// one shape for each part of a region's outline (Kaʻapuni Honua Channel has two, in two corners)
+	const shapes = REGIONS.flatMap((r, i) => r.path.split(/(?=[Mm])/).filter((part) => part.trim()).map((part) => {
+		const poly = polygon(part);
 		const xs = poly.map((p) => p[0]);
 		const ys = poly.map((p) => p[1]);
 		return { i, sea: r.kind === "sea", poly, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
-	});
+	}));
 	const x0 = Math.min(...shapes.map((s) => s.x0));
 	const y0 = Math.min(...shapes.map((s) => s.y0));
 	const w = Math.ceil((Math.max(...shapes.map((s) => s.x1)) - x0) / CELL);

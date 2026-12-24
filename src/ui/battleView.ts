@@ -443,7 +443,9 @@ export class BattleBox {
 // absolute (upper case) or relative (lower case), as Inkscape writes them; a bare list of
 // coordinates after M/L continues as further L commands.
 export function regionBox(id: string): { x: number; y: number; w: number; h: number } {
-	const tokens = region(id).path.match(/[MmLlHhVvZz]|-?\d*\.?\d+(?:e-?\d+)?/g) ?? [];
+	// a region drawn in two parts (Kaʻapuni Honua Channel, in two corners): the first part
+	const first = region(id).path.split(/(?=M)/).find((part) => part.trim()) ?? "";
+	const tokens = first.match(/[MmLlHhVvZz]|-?\d*\.?\d+(?:e-?\d+)?/g) ?? [];
 	let x = 0, y = 0, startX = 0, startY = 0;
 	let cmd = "M";
 	let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { KAHIKI, PLANET_LINKS, SEAS, isAdjacent, seaNeighbours } from "../src/engine/board";
+import { WRAP, PLANET_LINKS, SEAS, isAdjacent, seaNeighbours } from "../src/engine/board";
 import { emptyOrders, previewOrders, submitKauwela } from "../src/engine/kauwela";
 import { addWaa, createGame } from "../src/engine/state";
 import { newGame } from "../src/engine/setup";
 import { strategistKauwela } from "../src/engine/strategist";
 import type { GameState } from "../src/engine/types";
 
-// Planet Hawaiʻi: Kahiki Channel joins K1, N1, H2 and H3, and only in games with the option on
+// Planet Hawaiʻi: Kaʻapuni Honua Channel joins K1, N1, H2 and H3, and only in games with the option on
 function game(planet: boolean): GameState {
 	const s = createGame(["Kalani", "Pat"], 1);
 	s.round = 1;
@@ -17,24 +17,24 @@ function game(planet: boolean): GameState {
 }
 
 describe("Planet Hawaiʻi", () => {
-	it("joins the four end zones through Kahiki Channel, and nothing else changes", () => {
-		expect(seaNeighbours(KAHIKI, true).sort()).toEqual(["h2", "h3", "k1", "n1"]);
-		expect(seaNeighbours(KAHIKI, false)).toEqual([]);
+	it("joins the four end zones through Kaʻapuni Honua Channel, and nothing else changes", () => {
+		expect(seaNeighbours(WRAP, true).sort()).toEqual(["h2", "h3", "k1", "n1"]);
+		expect(seaNeighbours(WRAP, false)).toEqual([]);
 		for (const l of PLANET_LINKS) {
-			expect(isAdjacent(l.zone, KAHIKI, true)).toBe(true);
-			expect(isAdjacent(KAHIKI, l.zone, true)).toBe(true);
-			expect(isAdjacent(l.zone, KAHIKI, false)).toBe(false);
+			expect(isAdjacent(l.zone, WRAP, true)).toBe(true);
+			expect(isAdjacent(WRAP, l.zone, true)).toBe(true);
+			expect(isAdjacent(l.zone, WRAP, false)).toBe(false);
 		}
 		expect(isAdjacent("k1", "h2", true)).toBe(false); // only by way of the channel
-		for (const z of SEAS) if (z.id !== KAHIKI && !PLANET_LINKS.some((l) => l.zone === z.id)) expect(seaNeighbours(z.id, true)).toEqual(seaNeighbours(z.id, false));
-		expect(SEAS.find((z) => z.id === KAHIKI)?.channel).toBe(true);
+		for (const z of SEAS) if (z.id !== WRAP && !PLANET_LINKS.some((l) => l.zone === z.id)) expect(seaNeighbours(z.id, true)).toEqual(seaNeighbours(z.id, false));
+		expect(SEAS.find((z) => z.id === WRAP)?.channel).toBe(true);
 	});
 
-	it("lets a waʻa sail from K1 through Kahiki Channel to H2, only on Planet Hawaiʻi", () => {
+	it("lets a waʻa sail from K1 through Kaʻapuni Honua Channel to H2, only on Planet Hawaiʻi", () => {
 		for (const planet of [false, true]) {
 			const s = game(planet);
 			const w = addWaa(s, "waa", 0, { state: "sea", sea: "k1" });
-			const orders = { ...emptyOrders(), waa: { [w.id]: [{ type: "move" as const, to: KAHIKI }, { type: "move" as const, to: "h2" }] } };
+			const orders = { ...emptyOrders(), waa: { [w.id]: [{ type: "move" as const, to: WRAP }, { type: "move" as const, to: "h2" }] } };
 			expect(previewOrders(s, 0, orders).errors.length === 0).toBe(planet);
 			if (!planet) continue;
 			const r = submitKauwela(s, 0, orders);

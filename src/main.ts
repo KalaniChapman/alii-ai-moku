@@ -2,7 +2,7 @@
 // browser runs the rules. Online: each player has their own, and the game server runs the
 // rules and sends each one only what they may see (see "online games" below).
 
-import { hasBeach, isPlanet, KAHIKI, planetLink, type Direction, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
+import { hasBeach, isPlanet, WRAP, WRAP_CORNERS, planetLink, type Corner, landNeighbours, moku, region, sea, seaNeighbours, MOKU, PRINCIPAL_MOKU, type RegionId } from "./engine/board";
 import { submitForBot } from "./engine/online";
 import {
 	aliiMoveCount, BASE_WAA_RANGE, emptyOrders, inlandLimit, placeOfWaa, WAA_ACTION_LIMIT, waaSteps, pendingKauwelaPlayers, previewOrders, submitKauwela, waaRange,
@@ -871,30 +871,33 @@ function targetsForMode(): Set<RegionId> {
 }
 
 // The way between two points through these sea zones, round any land: by the middle of each
-// border crossed when there are several zones. On Planet Hawaiʻi a way through Kahiki Channel
-// goes off one edge of the board and comes on at another: a point [NaN, NaN] marks the jump.
+// border crossed when there are several zones. On Planet Hawaiʻi, Kaʻapuni Honua Channel is in
+// two corners of the board: a way that comes in at one corner and goes out at the other jumps
+// across, marked by a point [NaN, NaN].
 const JUMP: [number, number] = [NaN, NaN];
-const AWAY: Record<Direction, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
-const inset = ([x, y]: [number, number], way: Direction): [number, number] => [x - AWAY[way][0] * 6, y - AWAY[way][1] * 6];
+const cornerOf = (p: [number, number]): Corner => (p[0] < 800 ? "nw" : "se");
 function voyage(from: [number, number], to: [number, number], seas: RegionId[]): [number, number][] {
 	const pts: [number, number][] = [from];
 	const here = () => pts[pts.length - 1];
-	let last = seas.slice(-2); // the zones for the final stretch
 	for (let i = 1; i < seas.length; i++) {
-		const link = planetLink(seas[i - 1], seas[i]);
-		if (link) {
-			// off the board from one, on again at the other
-			const [out, back] = seas[i] === KAHIKI ? [inset(link.edge, link.out), inset(link.door, link.doorOut)] : [inset(link.door, link.doorOut), inset(link.edge, link.out)];
-			pts.push(...seaPath(here(), out, [seas[i - 1]]).slice(1), JUMP, back);
-			if (i === seas.length - 1) last = [seas[i]];
-			continue;
-		}
+		const [a, b] = [seas[i - 1], seas[i]];
+		const link = planetLink(a, b);
+		// out of the channel at the other corner from the one it came in by
+		if (link && a === WRAP && cornerOf(here()) !== link.corner) pts.push(JUMP, WRAP_CORNERS[link.corner].waa);
+		if (i === seas.length - 1) break; // the last stretch goes straight to the end
 		// sailing through three or more zones could take different ways round an island: hold to the order given
-		if (i === seas.length - 1) break;
-		const gate = sea(seas[i - 1]).gates[seas[i]];
-		if (gate) pts.push(...seaPath(here(), gate, [seas[i - 1], seas[i]]).slice(1));
+		const gate = link ? link.gate : sea(a).gates[b];
+		if (gate) pts.push(...seaPath(here(), gate, [a, b]).slice(1));
 	}
-	pts.push(...seaPath(here(), to, last).slice(1));
+	// ending in the channel: at the corner it came in by
+	if (seas.length >= 2 && seas[seas.length - 1] === WRAP) {
+		const corner = planetLink(seas[seas.length - 2], WRAP)?.corner;
+		if (corner && cornerOf(to) !== corner) {
+			const [p, q] = [WRAP_CORNERS[cornerOf(to)].waa, WRAP_CORNERS[corner].waa];
+			to = [to[0] - p[0] + q[0], to[1] - p[1] + q[1]];
+		}
+	}
+	pts.push(...seaPath(here(), to, seas.slice(-2)).slice(1));
 	return pts;
 }
 
@@ -4214,7 +4217,7 @@ function newGameDialog(): string {
 		${radio("ng-place", "players", f.placement, "Placed by each player", "4 more pololū and 2 pīkoi (no more than 2 in a moku), then the aliʻi with its escort and waʻa.")}
 		${radio("ng-place", "random", f.placement, "Placed at random", "Quick start: straight into the first Kauwela.")}
 		<h3>The map</h3>
-		<label class="ng-choice"><input type="checkbox" id="ng-planet" ${f.planet ? "checked" : ""} /> <span><b>Planet Hawaiʻi</b><br /><span class="hint">The sea wraps round the world. Kahiki Channel joins K1 and N1, at one end of the chain, to H2 and H3 at the other, so the islands at the ends are no longer safe corners.</span></span></label>
+		<label class="ng-choice"><input type="checkbox" id="ng-planet" ${f.planet ? "checked" : ""} /> <span><b>Planet Hawaiʻi</b><br /><span class="hint">The sea wraps round the world. Kaʻapuni Honua Channel, in the north-west and south-east corners of the board, joins K1 and N1 at one end of the chain to H2 and H3 at the other, so the islands at the ends are no longer safe corners.</span></span></label>
 		${f.online ? `<h3>If someone goes quiet</h3>
 		<div class="ng-quiet"><label>Send a reminder after ${select("", `id="ng-remind"`, [["1", "1 day"], ["2", "2 days"], ["3", "3 days"], ["5", "5 days"], ["", "never"]], f.remind)}</label>
 		<label>Let the computer play for them after ${select("", `id="ng-takeover"`, [["3", "3 days"], ["5", "5 days"], ["7", "7 days"], ["14", "14 days"], ["", "never: the host decides"]], f.takeover)}</label>

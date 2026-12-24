@@ -48,11 +48,8 @@ svg.board {
 .region { stroke: rgba(255, 255, 255, 0.75); stroke-width: 1; cursor: pointer; vector-effect: non-scaling-stroke; }
 .region.sea { fill: transparent; stroke-width: 1.5; }
 .region.sea:hover { fill: rgba(255, 255, 255, 0.08); }
-.region.sea.kahiki { fill: rgba(8, 24, 48, 0.45); stroke-dasharray: 8 4; }
-.region.sea.kahiki:hover { fill: rgba(40, 70, 110, 0.5); }
 .planet { pointer-events: auto; }
 .planet-arrow { fill: #b8f0ff; stroke: #b8f0ff; stroke-width: 3; stroke-linejoin: round; paint-order: stroke; }
-.planet-label { font-family: "Noto Sans", sans-serif; font-size: 13px; fill: #b8f0ff; paint-order: stroke; stroke: rgba(0, 0, 0, 0.75); stroke-width: 2px; pointer-events: none; }
 .region.moku { fill-opacity: 0.42; stroke-width: 1; }
 .region.moku:hover { fill-opacity: 0.6; }
 .region.selected, .region.moku.selected { stroke: #ffd54a; stroke-width: 3; }

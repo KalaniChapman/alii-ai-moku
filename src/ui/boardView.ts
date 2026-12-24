@@ -4,7 +4,7 @@
 
 import { smooth } from "./seaPath";
 import background from "../data/background.json";
-import { IMPASSABLE, KAHIKI, PLANET_LINKS, REGIONS, REGION_BY_ID, isPlanet, type Direction, moku as mokuRegion, type Region, type RegionId } from "../engine/board";
+import { IMPASSABLE, PLANET_LINKS, WRAP, WRAP_CORNERS, REGIONS, REGION_BY_ID, isPlanet, type Corner, moku as mokuRegion, type Region, type RegionId } from "../engine/board";
 import { UNIT_STATS, WAA_STATS, type UnitType, type WaaType } from "../engine/rules";
 import type { GameState, Player, Unit, Waa, WaaId } from "../engine/types";
 
@@ -120,6 +120,7 @@ export interface WaaStack {
 	planned: boolean;
 	waa: Waa[];
 	at: [number, number];
+	echo?: boolean; // the second drawing of a stack in Kaʻapuni Honua Channel
 }
 
 const placeOf = (w: Waa) => (w.position.state === "beached" ? `${w.position.moku}:${w.position.sea}` : w.position.sea);
@@ -139,16 +140,27 @@ export function waaStacks(state: GameState, planned?: Set<string>): WaaStack[] {
 			const waa = here.get(key)!;
 			const p = waa[0].position;
 			// side by side: at sea, under the zone's label
+			const along = (i - (keys.length - 1) / 2) * (WAA_W + 12);
+			if (p.state === "sea" && p.sea === WRAP) {
+				// Kaʻapuni Honua Channel: drawn in both its corners
+				for (const corner of ["nw", "se"] as const) {
+					const [x, y] = WRAP_CORNERS[corner].waa;
+					out.push({ owner: waa[0].owner, planned: key.endsWith(":1"), waa, at: [x + along, y], ...(corner === "se" ? { echo: true } : {}) });
+				}
+				return;
+			}
 			const [x, y] = p.state === "beached" ? beachPoint(p.moku, p.sea) : labelPoint(p.sea);
-			out.push({ owner: waa[0].owner, planned: key.endsWith(":1"), waa, at: [x + (i - (keys.length - 1) / 2) * (WAA_W + 12), p.state === "beached" ? y : y + 10] });
+			out.push({ owner: waa[0].owner, planned: key.endsWith(":1"), waa, at: [x + along, p.state === "beached" ? y : y + 10] });
 		});
 	}
 	return out;
 }
 
-// Where a waʻa is drawn
-export function waaPoint(state: GameState, w: Waa, planned?: Set<string>): [number, number] {
-	return waaStacks(state, planned).find((s) => s.waa.some((x) => x.id === w.id))?.at ?? labelPoint(w.position.sea);
+// Where a waʻa is drawn. In Kaʻapuni Honua Channel, the corner nearest `from` (a sea zone) if given.
+export function waaPoint(state: GameState, w: Waa, planned?: Set<string>, from?: RegionId): [number, number] {
+	const stacks = waaStacks(state, planned).filter((s) => s.waa.some((x) => x.id === w.id));
+	const se = from !== undefined && PLANET_LINKS.find((l) => l.zone === from)?.corner === "se";
+	return (se ? stacks.find((s) => s.echo) : stacks[0])?.at ?? stacks[0]?.at ?? labelPoint(w.position.sea);
 }
 
 function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
@@ -182,9 +194,9 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 	const labelLayer = el("g", { class: "labels" });
 	const planet = isPlanet(state);
 	for (const r of REGIONS) {
-		if (r.id === KAHIKI && !planet) continue; // only on Planet Hawaiʻi
+		if (r.id === WRAP && !planet) continue; // only on Planet Hawaiʻi
 		regionLayer.appendChild(regionShape(r, state, playerById, opts));
-		labelLayer.appendChild(regionLabel(r));
+		if (r.id !== WRAP) labelLayer.appendChild(regionLabel(r)); // its two names are drawn with the arrows
 	}
 	// Draw highlighted and selected outlines last so neighbouring regions don't cover them
 	for (const p of regionLayer.querySelectorAll(".target")) regionLayer.appendChild(p);
@@ -267,7 +279,7 @@ export function renderBoard(state: GameState, opts: BoardViewOptions = {}): SVGS
 }
 
 function regionShape(r: Region, state: GameState, players: Map<number, Player>, opts: BoardViewOptions): SVGPathElement {
-	const path = el("path", { d: r.path, class: `region ${r.kind}${r.id === KAHIKI ? " kahiki" : ""}`, "data-id": r.id });
+	const path = el("path", { d: r.path, class: `region ${r.kind}`, "data-id": r.id });
 	if (r.kind === "moku") {
 		const owner = state.owner[r.id];
 		const colour = owner === null || owner === undefined ? null : players.get(owner)?.colour;
@@ -409,32 +421,28 @@ function stackBadge(x: number, y: number, n: number): SVGGElement {
 	return g;
 }
 
-// Planet Hawaiʻi: an arrow pointing off the board from each linked sea zone, and one from each
-// door of Kahiki Channel, each saying where it leads
+// Planet Hawaiʻi: Kaʻapuni Honua Channel is in two corners of the board. Each corner gets the
+// channel's name and an arrow pointing off the board, round the world to the other corner.
 function planetLayer(): SVGGElement {
 	const layer = el("g", { class: "planet" });
-	const AWAY: Record<Direction, [number, number]> = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
-	const arrow = ([x, y]: [number, number], way: Direction, text: string, tip: string) => {
-		const [dx, dy] = AWAY[way];
-		const [px, py] = [-dy, dx]; // across the arrow
-		const head: [number, number] = [x - dx * 3, y - dy * 3];
-		const tail: [number, number] = [x - dx * 26, y - dy * 26];
+	const name = REGION_BY_ID[WRAP].name;
+	for (const [corner, c] of Object.entries(WRAP_CORNERS) as [Corner, (typeof WRAP_CORNERS)[Corner]][]) {
+		// in two lines, to fit the corner
+		for (const [i, part] of [name.replace(/ Channel$/, ""), "Channel"].entries()) {
+			const t = el("text", { x: c.label[0], y: c.label[1] + i * 10, class: "label sea" });
+			t.textContent = part;
+			layer.appendChild(t);
+		}
+		// out of the corner, diagonally
+		const [dx, dy] = corner === "nw" ? [-1, -1] : [1, 1];
+		const [x, y] = [c.tip[0] - dx * 4, c.tip[1] - dy * 4];
+		const k = 0.7071;
 		const g = el("g");
-		g.appendChild(el("path", { d: `M ${tail[0]} ${tail[1]} L ${head[0] - dx * 6} ${head[1] - dy * 6} M ${head[0]} ${head[1]} L ${head[0] - dx * 11 + px * 8} ${head[1] - dy * 11 + py * 8} L ${head[0] - dx * 11 - px * 8} ${head[1] - dy * 11 - py * 8} Z`, class: "planet-arrow" }));
-		const t = el("text", dx ? { x: tail[0] - dx * 4, y: tail[1] + 4, class: "planet-label", "text-anchor": dx > 0 ? "end" : "start" } : { x: tail[0], y: tail[1] - dy * 12 + (dy < 0 ? 4 : 0), class: "planet-label", "text-anchor": "middle" });
-		t.textContent = text;
-		g.appendChild(t);
+		g.appendChild(el("path", { d: `M ${x - dx * 20} ${y - dy * 20} L ${x - dx * 7} ${y - dy * 7} M ${x} ${y} L ${x - dx * 12 + k * 6 * dy} ${y - dy * 12 - k * 6 * dx} L ${x - dx * 12 - k * 6 * dy} ${y - dy * 12 + k * 6 * dx} Z`, class: "planet-arrow" }));
 		const title = el("title");
-		title.textContent = tip;
+		title.textContent = `${name} goes round the world: this corner and the one ${corner === "nw" ? "beyond Hawaiʻi" : "beyond Kauaʻi"} are the same channel`;
 		g.appendChild(title);
 		layer.appendChild(g);
-	};
-	const channel = REGION_BY_ID[KAHIKI].name;
-	for (const link of PLANET_LINKS) {
-		const zone = REGION_BY_ID[link.zone].name;
-		const tip = `Planet Hawaiʻi: ${zone} and ${channel} are next to each other, round the far side of the world`;
-		arrow(link.edge, link.out, "to Kahiki", tip);
-		arrow(link.door, link.doorOut, `to ${zone}`, tip);
 	}
 	return layer;
 }
