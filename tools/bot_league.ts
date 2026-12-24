@@ -41,7 +41,7 @@ function order(s: GameState, p: PlayerId, e: (typeof side)[0], rng: { state: num
 	return simple ? botKauwela(s, p) : strategistKauwela(s, p, e.t);
 }
 
-const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0, sailed: 0, landings: 0, aliiLost: 0 }));
+const tally = side.map(() => ({ seats: 0, wins: 0, moku: 0, out: 0, sailed: 0, landings: 0, aliiLost: 0, scuttled: 0, lonely: 0, waaLost: 0 }));
 let finished = 0;
 let kahiki = 0; // waʻa sent through Kaʻapuni Honua Channel (Planet Hawaiʻi)
 let length = 0;
@@ -67,8 +67,20 @@ for (let g = 0; g < games; g++) {
 				tally[seat(p)].landings += acts.filter((x) => x.type === "beach").length;
 			}
 		}
+		if (s.phase.name === "kauwela" || (s.phase.name === "makahiki" && s.phase.step === "consolidation")) for (const acts of Object.values((o as KauwelaOrders).waa ?? {})) if (acts.some((x) => x.type === "scuttle")) tally[seat(p)].scuttled++;
 		const r = submitOrder(s, p, o);
-		if (r.ok) s = r.value;
+		if (r.ok) {
+			const was = s;
+			s = r.value;
+			for (const w of Object.values(was.waa)) if (s.waa[w.id] && s.waa[w.id].owner !== w.owner) tally[seat(w.owner)].waaLost++;
+			if (was.phase.name === "kauwela" && s.phase.name !== "kauwela") for (const pl of s.players) {
+				const a = Object.values(s.units).find((u) => u.owner === pl.id && u.type === "alii");
+				if (a && a.location.at === "moku") {
+					const m = a.location.moku;
+					if (Object.values(s.units).filter((u) => u.owner === pl.id && u.location.at === "moku" && u.location.moku === m).length - 1 < 2) tally[seat(pl.id)].lonely++;
+				}
+			}
+		}
 		else {
 			bad.push(`game ${g} round ${s.round} ${key}: ${r.error}`);
 			const f = submitOrder(s, p, s.phase.name === "makahiki" && s.phase.step === "hiring" ? randomHiringOrder(s, p, rng) : emptyOrders());
@@ -90,6 +102,6 @@ for (let g = 0; g < games; g++) {
 }
 if (args.planet) console.log(`waʻa sent through Kaʻapuni Honua Channel: ${kahiki}`);
 console.log(`${games} games of ${players}: ${finished} won within ${rounds} rounds, ${(length / games).toFixed(1)} rounds each`);
-side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}  aliʻi sailed ${tally[i].sailed} (${tally[i].landings} landings), fell ${tally[i].aliiLost}`));
+side.forEach((e, i) => console.log(`  ${e.spec.padEnd(34)} wins ${String(tally[i].wins).padStart(3)}  moku ${(tally[i].moku / tally[i].seats).toFixed(1)}  out ${tally[i].out}/${tally[i].seats}  aliʻi sailed ${tally[i].sailed} (${tally[i].landings} landings), fell ${tally[i].aliiLost}, aliʻi nearly alone ${tally[i].lonely}, waʻa scuttled ${tally[i].scuttled}, waʻa lost to capture ${tally[i].waaLost}`));
 if (args.time) for (const [k, v] of Object.entries(time)) console.log(`  ${k.padEnd(40)} mean ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1)} ms  worst ${Math.max(...v).toFixed(0)} ms`);
 if (bad.length) console.log(`${bad.length} illegal orders, e.g. ${bad.slice(0, 5).join("\n  ")}`);

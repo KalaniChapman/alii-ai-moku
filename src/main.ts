@@ -209,6 +209,39 @@ function computersPlay(on = false): void {
 	}
 }
 
+// With no people left in a game on this computer (every side played by the computer, or every
+// person out), the computers can be watched playing on, round after round, or the game
+// finished at once
+let watching = false; // playing on by itself, each round's replays one after another
+let finishing = false; // playing straight to the end, without replays
+const watchable = () => !online && !people().length && game.phase.name !== "over";
+
+// The next round, and its replays; when watching, the one after follows once they've played
+function playOn(): void {
+	computersPlay(true);
+	if (nextReplay()) return draw();
+	if (watching && watchable()) window.setTimeout(() => watching && !playback && watchable() && playOn(), 800);
+	draw();
+}
+
+// Every round to the end, without replays, a round at a time so the page keeps drawing
+async function finishGame(): Promise<void> {
+	watching = false;
+	finishing = true;
+	endPlayback();
+	replayQueue = [];
+	draw();
+	for (let guard = 0; guard < 200 && finishing && watchable(); guard++) {
+		computersPlay(true);
+		replayQueue = [];
+		draw();
+		await new Promise((res) => window.setTimeout(res, 30));
+	}
+	finishing = false;
+	nextPlanner();
+	draw();
+}
+
 // Orders being worked on are done with once their turn has been played out
 function forgetDrafts(turn: string): void {
 	if (turn === "draft") dDrafts = {};
@@ -2278,6 +2311,16 @@ function handleAction(act: string, data: DOMStringMap): void {
 			computersPlay(true);
 			if (nextReplay()) return;
 			break;
+		case "bots-watch":
+			watching = true;
+			return playOn();
+		case "bots-stop":
+			watching = false;
+			finishing = false;
+			break;
+		case "bots-finish":
+			void finishGame();
+			return;
 		case "handover-ok":
 			handover = null;
 			break;
@@ -2735,6 +2778,11 @@ function handleAction(act: string, data: DOMStringMap): void {
 		case "pb-end":
 			endPlayback();
 			if (nextReplay()) return;
+			if (watching && watchable()) {
+				window.setTimeout(() => watching && !playback && watchable() && playOn(), 800);
+				break;
+			}
+			watching = false;
 			void checkOnline(); // anything that happened while watching
 			break;
 		case "rc-open":
@@ -2985,6 +3033,8 @@ function scheduleNext(immediate: boolean): void {
 			pb.playing = false;
 			draw();
 			void animateView(fullView(), SPEEDS[pb.speed].move); // finish on the whole board
+			// watching the computers play on: on to the next replay, or the next round
+			if (watching) window.setTimeout(() => playback === pb && !pb.playing && watching && handleAction("pb-end", {}), 1500);
 			return;
 		}
 		void advance();
@@ -3582,8 +3632,9 @@ function playbackPanel(): string {
 	}
 	html += lines.length ? `<ul class="log">${lines.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="hint">${f.label === "Start" ? "Positions as orders begin." : "Nothing happened in this step."}</p>`;
 	const next = inConsolidation() ? "consolidation" : inHiring() ? "hiring and placement" : game.phase.name === "over" ? "the final board" : `planning round ${game.round}`;
-	html += `<button class="primary" data-act="pb-end">${last ? "Continue to" : "Skip to"} ${next}</button></div>`;
-	return html;
+	html += `<button class="primary" data-act="pb-end">${last ? "Continue to" : "Skip to"} ${next}</button>`;
+	if (watching) html += `<p class="hint">Playing on by itself, round after round.</p><button data-act="bots-stop">Stop after this round</button>`;
+	return html + `</div>`;
 }
 
 // e.g. "Step 2 of 3 · move 4 of 7", "Land moves · move 2 of 5", "Before the first step"
@@ -3617,7 +3668,12 @@ function planningPanel(): string {
 	}
 	html += `</div>`;
 	if (planner === null && !online && !people().length) {
-		return html + `<div class="panel"><h2>Only the computer players are left</h2><p>You can watch them fight it out, a round at a time.</p><button class="primary" data-act="bots-on">Play the next round</button></div>`;
+		const everySide = game.players.every((p) => isBot(p.id));
+		const head = everySide ? "The computer plays every side" : game.players.length - (game.options?.computers?.length ?? 0) > 1 ? "Everyone is out but the computer players" : "You're out";
+		if (finishing) return html + `<div class="panel"><h2>${head}</h2><p>Playing round ${game.round}…</p><button data-act="bots-stop">Stop</button></div>`;
+		if (watching) return html + `<div class="panel"><h2>${head}</h2><p>Playing on…</p><button data-act="bots-stop">Stop after this round</button></div>`;
+		return html + `<div class="panel"><h2>${head}</h2><p>Watch them fight it out, round after round, or one round at a time, or go straight to the end.</p>
+			<div class="bot-buttons"><button class="primary" data-act="bots-watch">Watch them play on</button><button data-act="bots-on">Play the next round</button><button data-act="bots-finish">Skip to the end</button></div></div>`;
 	}
 	if (planner === null) {
 		if (online && game.replay) html += `<button class="link" data-act="pb-watch">Watch the last ${replayName()} again</button>`;
@@ -4161,7 +4217,6 @@ function newGameSettings(): NewGameSettings | string {
 	if (new Set(names.map((s) => s.toLowerCase())).size < n) return "Two players have the same name.";
 	if (new Set(colours).size < n) return "Two players have the same colour.";
 	const computers = ngForm.online ? [] : ngForm.kinds.slice(0, n).flatMap((k, i) => (k === "computer" ? [i] : []));
-	if (computers.length === n) return "At least one player has to be a person.";
 	const seedText = ngForm.seed.trim();
 	if (seedText && !/^\d+$/.test(seedText)) return "The seed must be a whole number (or left blank).";
 	return {

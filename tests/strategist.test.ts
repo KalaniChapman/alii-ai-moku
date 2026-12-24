@@ -7,7 +7,7 @@ import { moku } from "../src/engine/board";
 import { botDraft, botSetup } from "../src/engine/bot";
 import { newGame } from "../src/engine/setup";
 import { addUnit, addWaa, aliiOf, createGame, mokuOwnedBy } from "../src/engine/state";
-import { strategistConsolidation, strategistHiring, strategistKauwela } from "../src/engine/strategist";
+import { strategistConsolidation, strategistHiring, strategistKauwela, TEMPER } from "../src/engine/strategist";
 import type { UnitType } from "../src/engine/rules";
 import type { GameState, PlayerId } from "../src/engine/types";
 
@@ -132,5 +132,54 @@ describe("the computer player that plays to win", () => {
 		const sent = r.state.phase.name === "kauwela" ? r.state.phase.submitted : {};
 		expect(sent[1].land.length).toBeGreaterThan(0);
 		expect(sent[2].land).toHaveLength(0);
+	});
+});
+
+describe("the computer looks after its aliʻi and its waʻa", () => {
+	// who is left beside the aliʻi once its orders are carried out (by land; none sail here)
+	const guards = (s: GameState, orders: ReturnType<typeof strategistKauwela>) => {
+		const alii = Object.values(s.units).find((u) => u.owner === 0 && u.type === "alii")!;
+		const moving = new Map(orders.land.flatMap((o) => o.units.map((id) => [id, o.path[o.path.length - 1]] as const)));
+		const at = (u: { id: string; location: { at: string; moku?: string } }) => moving.get(u.id) ?? u.location.moku;
+		return Object.values(s.units).filter((u) => u.owner === 0 && u.id !== alii.id && at(u) === at(alii)).length;
+	};
+	const oahu = () => {
+		const s = createGame(["A", "B"], 1);
+		s.round = 3;
+		s.phase = { name: "kauwela", submitted: {} };
+		for (const m of ["waialua", "koolauloa", "koolaupoko", "kona-oahu", "waianae"]) s.owner[m] = 0;
+		s.owner.ewa = 1;
+		addUnit(s, "alii", 0, { at: "moku", moku: "koolaupoko" });
+		for (let i = 0; i < 6; i++) addUnit(s, "pololu", 0, { at: "moku", moku: "koolaupoko" });
+		for (let i = 0; i < 20; i++) addUnit(s, "koa", 1, { at: "moku", moku: "ewa" });
+		addUnit(s, "alii", 1, { at: "moku", moku: "ewa" });
+		return s;
+	};
+
+	it("doesn't leave its aliʻi behind on its own when the troops move up", () => {
+		const s = oahu();
+		const orders = strategistKauwela(s, 0);
+		expect(orders.land.length).toBeGreaterThan(0); // they do move up
+		expect(guards(s, orders)).toBeGreaterThanOrEqual(2);
+			const before = strategistKauwela(s, 0, { ...TEMPER, guard: false }); // as it was: everyone but the aliʻi moves up
+		expect(guards(s, before)).toBeLessThan(2);
+	});
+
+	it("scuttles the waʻa it can't fill when an enemy fleet could take them", () => {
+		const s = createGame(["A", "B"], 1);
+		s.round = 3;
+		s.phase = { name: "kauwela", submitted: {} };
+		s.owner.niihau = 0;
+		s.owner.waimea = 1;
+		addUnit(s, "alii", 0, { at: "moku", moku: "niihau" });
+		addUnit(s, "pololu", 0, { at: "moku", moku: "niihau" });
+		const sea = moku("niihau").beaches[0].sea;
+		for (let i = 0; i < 4; i++) addWaa(s, "waa", 0, { state: "beached", moku: "niihau", sea });
+		const theirs = addWaa(s, "waa", 1, { state: "sea", sea: "k3" });
+		for (let i = 0; i < 6; i++) addUnit(s, "koa", 1, { at: "waa", waa: theirs.id });
+		addUnit(s, "alii", 1, { at: "moku", moku: "waimea" });
+		const scuttled = (t?: typeof TEMPER) => Object.values(strategistKauwela(s, 0, t).waa).filter((a) => a.some((x) => x.type === "scuttle")).length;
+		expect(scuttled()).toBe(3); // one kept: room for both of them
+		expect(scuttled({ ...TEMPER, scuttle: false })).toBe(0);
 	});
 });

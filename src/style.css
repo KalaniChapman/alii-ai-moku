@@ -409,3 +409,4 @@ svg.pointing .route:not(.hot), svg.pointing .route-shadow:not(.hot) { opacity: 0
 #units-ref .ur-missile { color: #f2c66d; }
 #units-ref .ur-sea { color: #8fc3ea; }
 #units-ref .ur-foot { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.bot-buttons { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
